@@ -1,0 +1,30 @@
+services:
+  # Dev (padrão): `docker compose up -d` → Vite com hot reload em :5173.
+  # Editou um arquivo em src/, o browser atualiza sozinho. Sem rebuild.
+  # Variáveis VITE_* vêm do ./.env (lido pelo Vite via bind mount).
+  frontend:
+    build:
+      context: .
+      target: dev
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./:/app              # hot reload: código do host dentro do container
+      - /app/node_modules    # mantém o node_modules da imagem (binários do Alpine)
+    restart: unless-stopped
+
+  # Prod local (nginx + entrypoint.sh, igual ao Railway), para testar o build:
+  #   docker compose --profile prod up -d --build frontend-prod  → http://localhost:8080
+  frontend-prod:
+    profiles: ["prod"]
+    build:
+      context: .
+      target: prod
+    ports:
+      - "8080:80"
+    environment:
+      - PORT=80
+      - VITE_SUPABASE_URL=${VITE_SUPABASE_URL}
+      - VITE_SUPABASE_KEY=${VITE_SUPABASE_KEY}
+      - VITE_API_URL=${VITE_API_URL}
+    restart: unless-stopped

@@ -1,0 +1,66 @@
+import os, re, time, logging, uuid
+from typing import Optional
+from fastapi import FastAPI, Depends, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+import jwt
+from sqlalchemy import text
+
+from app.core.logging import setup_logging
+
+setup_logging()   # antes dos imports do app: todo logger.info passa a aparecer
+
+from app.api.v1.eskolare import router as eskolare_router  # noqa: E402
+from app.core.security import require_auth  # noqa: E402
+
+logger = logging.getLogger("api")
+app = FastAPI(title="Conciliação API")
+
+app.include_router(eskolare_router)
+
+_RID_OK = re.compile(r"^[A-Za-z0-9-]{1,36}$")   # aceita só ids simples (evita log injection)
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Loga cada request ao CHEGAR e ao RESPONDER, com request id (rid).
+
+    O rid vem do header X-Request-ID do front (ou é gerado) e volta no
+    response → dá para casar a linha do painel 🐞 com a do backend.
+    Não loga headers/body (token, CPF, e-mail ficam fora).
+    """
+    if request.method == "OPTIONS" or request.url.path == "/health":
+        return await call_next(request)          # preflight/healthcheck: só ruído
+    rid = request.headers.get("x-request-id", "")
+    rid = rid if _RID_OK.match(rid) else uuid.uuid4().hex[:8]
+    logger.info("→ %s %s rid=%s", request.method, request.url.path, rid)
+    t0 = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception("✗ %s %s rid=%s", request.method, request.url.path, rid)
+        raise
+    # Em SSE isto marca o início do stream; o fim é logado pelo próprio sync
+    logger.info("← %s %s %s %dms rid=%s", response.status_code, request.method,
+                request.url.path, (time.perf_counter() - t0) * 1000, rid)
+    response.headers["X-Request-ID"] = rid
+    return response
+
+
+app.add_middleware(   # adicionado por último = mais externo: responde preflight e erros com CORS
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
+    allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
+)
+
+SUPABASE_JWT_SECRET = os.getenv("SUPABASE_JWT_SECRET")
+
+def _all(sql: str, params: dict | None = None) -> list[dict]:
+    from app.database import SessionLocal
+    with SessionLocal() as s:
+        return [dict(r._mapping) for r in s.execute(text(sql), params or {}).fetchall()]
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}

@@ -1,0 +1,48 @@
+{
+  "uid": "26b77ec3-6de8-4a51-8afe-993ad83beef2",
+  "code": "ORD-55QW8FG-001",
+  "label": "",
+  "order_number": "968638755991-01",
+  "status": "authorized",
+  "charge_status": "fully-charged",
+  "auth_date": "2026-08-10T11:47:19.668838-03:00",
+  "due_date": "2026-08-10T11:47:14.216853-03:00",
+  "late_payment_due_date": null,
+  "date_created": "2026-08-10T11:47:14.243072-03:00",
+  "date_updated": "2026-08-10T11:47:19.911776-03:00",
+  "payment_method": {
+    "uid": "e7b6f916-d77c-423d-9d9d-46c808ad7d09",
+    "code": "mastercard",
+    "name": "Mastercard",
+    "description": "",
+    "group": "credit_card",
+    "brand": {
+      "uid": "d8289d73-3dd4-4fae-9447-8b792b4aabdd",
+      "code": "mastercard",
+      "name": "Mastercard",
+      "logo": "https://eskolare-public-media-production.s3.amazonaws.com/mastercard.png"
+    }
+  },
+  "funding_instrument": {
+    "holder": "TITULAR FICTICIO",
+    "exp_year": 30,
+    "exp_month": 1,
+    "last_digits": "0000",
+    "first_digits": "000000"
+  },
+  "payment_gateway_data": {},
+  "installments": 3,
+  "installment_amount": "31.60",
+  "interest_rate": "0.000000",
+  "interest_amount": "0.00",
+  "subtotal": "94.80",
+  "addition_amount": "0.00",
+  "discount_amount": "0.00",
+  "total": "94.80",
+  "captured_amount": "94.80",
+  "refunded_amount": "0.00",
+  "customer_ip_address": "203.0.113.10",
+  "monthly_interest_rate": null,
+  "late_payment_fine": null,
+  "capture_source": "platform"
+}

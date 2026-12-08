@@ -1,0 +1,32 @@
+server {
+    listen ${PORT};
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Healthcheck do Railway (não interage com SPA)
+    location = /health {
+        access_log off;
+        return 200 "ok\n";
+        add_header Content-Type text/plain;
+    }
+
+    # env-config.js é gerado no startup — nunca cachear (senão trocar
+    # a anon key exige que o cliente limpe o cache do browser)
+    location = /env-config.js {
+        add_header Cache-Control "no-store, no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    # Assets com hash do Vite: cache longo e imutável
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # SPA fallback: qualquer rota que não seja arquivo cai em index.html
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

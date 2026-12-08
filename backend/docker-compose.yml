@@ -1,0 +1,18 @@
+services:
+  backend:
+    build:
+      context: ./
+      target: dev
+    ports:
+      - "8000:8000"
+    env_file: ./.env
+    volumes:
+      - ./:/app          # hot reload: editou, o uvicorn recarrega
+    healthcheck:
+      # a imagem slim não tem curl, então uso o próprio Python
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped

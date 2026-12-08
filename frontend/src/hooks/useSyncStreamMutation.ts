@@ -1,0 +1,27 @@
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useEskolareSyncStream } from './useSkolareSyncStream';
+import type { SyncProgress, SyncStreamDone } from '../types';
+
+/**
+ * Sync via SSE exposto como mutation do TanStack + progresso.
+ *
+ * DRY: Dashboard e Customers usam isto com o mesmo <SyncButton>.
+ * Operação longa disparada pela UI deve SEMPRE ir por aqui (stream com
+ * progresso), nunca pelo endpoint bloqueante — esse fica para cron/CLI.
+ *
+ * @param endpoint  Ex: '/api/v1/eskolare/sync/customers/stream'
+ * @param queriesToInvalidate  Queries refeitas ao concluir (ex: ['customers'])
+ */
+export function useSyncStreamMutation(endpoint: string, queriesToInvalidate: string[]) {
+  const qc = useQueryClient();
+  const [progress, setProgress] = useState<SyncProgress | null>(null);
+  const stream = useEskolareSyncStream(endpoint, setProgress);
+
+  const mutation = useMutation<SyncStreamDone, Error, void>({
+    mutationFn: () => { setProgress(null); return stream.start(); },
+    onSuccess: () => queriesToInvalidate.forEach(q => qc.invalidateQueries({ queryKey: [q] })),
+  });
+
+  return { mutation, progress, cancel: stream.cancel };
+}

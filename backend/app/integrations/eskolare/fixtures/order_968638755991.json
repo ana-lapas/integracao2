@@ -1,0 +1,103 @@
+{
+  "uid": "7f1547d2-d57c-4cc1-a380-fdd01c74cd8e",
+  "order_group": "968638755991",
+  "order_number": "968638755991-01",
+  "type": "order",
+  "legal_entity_type": "person",
+  "seller": {
+    "uid": "eb5de186-cb0e-474b-9046-a7406a8efb5f",
+    "slug": "colegio-nossa-senhora-das-gracas-ms",
+    "display_name": "Colégio Nossa Senhora das Graças",
+    "type": "company"
+  },
+  "site": {
+    "uid": "45039ba3-e72e-4d02-b246-4943a0572bc4",
+    "title": "Colégio Nossa Senhora das Graças",
+    "subdomain": "nossasenhoradasgracas-ms",
+    "logo": null,
+    "url": "https://nossasenhoradasgracas-ms.eskolare.shop"
+  },
+  "cycle": "2026",
+  "date_authorized": "2026-08-10T11:47:19.639083-03:00",
+  "date_created": "2026-08-10T11:47:14.054452-03:00",
+  "date_updated": "2026-08-10T12:51:42.264108-03:00",
+  "date_delivered": null,
+  "subtotal_price": "94.80",
+  "discount_amount": "0.00",
+  "interest_amount": "0.00",
+  "tax_amount": "0.00",
+  "invoiced_amount": "94.80",
+  "order_total": "94.80",
+  "status": "invoiced",
+  "billing_address": {
+    "line1": "Rua Fictícia", "line2": "Bairro Teste", "line3": "", "line4": "100",
+    "postcode": "00000-000", "city": "Campo Grande", "state_code": "MS", "country_code": "BR"
+  },
+  "customer": {
+    "email": "Responsavel.Teste@Example.com ",
+    "phone_country_code": "55",
+    "phone_area_code": "67",
+    "phone_number": "99999-0000",
+    "first_name": "Maria Fictícia",
+    "last_name": "da Silva Teste",
+    "document": "529.982.247-25",
+    "document_type": "CPF",
+    "external_id": null
+  },
+  "shipping": {
+    "shipping_price": "0.00",
+    "shipping_address_display": "Rua Fictícia, 100, Bairro Teste, 00000-000, Campo Grande, MS",
+    "carrier": { "label": "escola", "delivery_at_institution": true }
+  },
+  "groups": [
+    {
+      "uid": "45c75d39-0fe7-4890-8f0c-0c69512cbb27",
+      "enrollment": {
+        "student": { "uid": "00000000-0000-4000-8000-000000000001", "first_name": "Aluno Um", "last_name": "Teste" },
+        "showcase": { "store": "7º ano", "display_name": "Regular", "cycle": "2026", "grade": "7º ano", "parent_grade": "Ensino Fundamental" }
+      },
+      "lines": [
+        {
+          "uid": "8370c3b9-4154-4997-83db-f5360829ec28",
+          "product": { "uid": "61667aed-d474-423f-981a-842c9d43bd61", "title": "Viagem ao centro da terra - Júlio Verne", "product_class": "Livros" },
+          "quantity": 1, "selling_price": "34.90", "line_total": "34.90", "status": "invoiced"
+        }
+      ]
+    },
+    {
+      "uid": "f49cb3d1-f4fb-4857-818e-7678a0f1326f",
+      "enrollment": {
+        "student": { "uid": "00000000-0000-4000-8000-000000000002", "first_name": "Aluna Dois", "last_name": "Teste" },
+        "showcase": { "store": "5º ano", "display_name": "Regular", "cycle": "2026", "grade": "5º ano", "parent_grade": "Ensino Fundamental" }
+      },
+      "lines": [
+        {
+          "uid": "8923f99a-c5a3-4fed-aef9-5abe14f72cdc",
+          "product": { "uid": "b5481829-0506-46ba-ad83-3a32760c193d", "title": "A ilha do tesouro - Robert Louis Stevenson", "product_class": "Livros" },
+          "quantity": 1, "selling_price": "59.90", "line_total": "59.90", "status": "invoiced"
+        }
+      ]
+    }
+  ],
+  "payments": [
+    {
+      "uid": "26b77ec3-6de8-4a51-8afe-993ad83beef2",
+      "code": "ORD-55QW8FG-001",
+      "status": "authorized",
+      "charge_status": "fully-charged",
+      "payment_method": { "code": "mastercard", "name": "Mastercard", "group": "credit_card" },
+      "funding_instrument": { "holder": "TITULAR FICTICIO", "exp_year": 30, "exp_month": 1, "last_digits": "0000", "first_digits": "000000" },
+      "payment_gateway_data": { "gateway_ref": "ficticio" },
+      "installments": 3,
+      "installment_amount": "31.60",
+      "total": "94.80",
+      "customer_ip_address": "203.0.113.10",
+      "auth_date": "2026-08-10T11:47:19.668838-03:00"
+    }
+  ],
+  "is_reverted": false,
+  "external_id": "",
+  "tags": [],
+  "addition_amount": "0.00",
+  "date_invoiced": "2026-08-10T12:51:42.263849-03:00"
+}
