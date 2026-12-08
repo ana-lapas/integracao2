@@ -1,13 +1,14 @@
 import axios from 'axios';
 import { supabase } from './supabase';
 import { log, novoRid } from './logger';
+import { ENV } from './env';
 
 // Metadados de log anexados a cada request (tipados, sem `as any`)
 declare module 'axios' {
   interface InternalAxiosRequestConfig { _start?: number; _rid?: string }
 }
 
-const baseURL = import.meta.env.VITE_API_URL;
+const baseURL = ENV.API_URL;
 export const api = axios.create({ baseURL });
 
 api.interceptors.request.use(async (config) => {
