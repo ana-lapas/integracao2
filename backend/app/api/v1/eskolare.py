@@ -30,9 +30,11 @@ def list_customers(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     status: str | None = Query(None, max_length=50),
+    search: str | None = Query(None, max_length=100),
+    origem: Literal["sophia_conta_azul", "sophia", "conta_azul", "eskolare"] | None = None,
 ):
-    """Lista customers já sincronizados (paginado, filtro opcional por status)."""
-    return listar_customers(limit=limit, offset=offset, status=status)
+    """Lista customers (paginado + filtros), com a conferência no Sophia e no Conta Azul."""
+    return listar_customers(limit=limit, offset=offset, status=status, search=search, origem=origem)
 
 
 @router.post("/sync/customers")

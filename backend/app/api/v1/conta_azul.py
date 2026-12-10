@@ -105,7 +105,7 @@ class ConfiguracaoIn(BaseModel):
 def _mensagem_ca(exc: Exception) -> str:
     """Falha ao falar com o CA → texto para a tela."""
     if isinstance(exc, auth.ContaAzulAuthError):
-        return "Conta Azul desconectado. Conecte pelo Dashboard."
+        return "Conta Azul desconectado. Conecte em Configurações."
     return traduzir_erro_para_usuario(exc)
 
 
@@ -167,7 +167,7 @@ def _erros_payment() -> Iterator[None]:
     """Erros de negócio das ações por pagamento → HTTP."""
     try:
         yield
-    except vinculos.PagamentoNaoEncontradoError as e:
+    except vinculos.RegistroNaoEncontradoError as e:
         raise HTTPException(404, str(e)) from e
     except (AcaoInvalidaError, SyncEmAndamentoError) as e:
         raise HTTPException(409, str(e)) from e
@@ -182,25 +182,25 @@ def buscar_contatos(search: str = Query(min_length=3, max_length=100)):
         return vinculos.buscar_contatos_ca(search)
 
 
-@router.get("/payments/{uid}/contato", dependencies=[Depends(require_auth)])
-def obter_contato(uid: UUID):
+@router.get("/{origem}/{uid}/contato", dependencies=[Depends(require_auth)])
+def obter_contato(origem: vinculos.Origem, uid: UUID):
     """Cliente original da Eskolare + vínculo atual (ou null)."""
     with _erros_payment():
-        return vinculos.obter_vinculo(str(uid))
+        return vinculos.obter_vinculo(str(uid), origem)
 
 
-@router.put("/payments/{uid}/contato", dependencies=[Depends(require_auth)])
-def salvar_contato(uid: UUID, body: ContatoIn):
-    """Vincula o cliente deste pagamento a um contato do CA (vale para todos os pedidos dele)."""
+@router.put("/{origem}/{uid}/contato", dependencies=[Depends(require_auth)])
+def salvar_contato(origem: vinculos.Origem, uid: UUID, body: ContatoIn):
+    """Vincula o cliente do pagamento, pedido ou cadastro a um contato do CA (vale para todos os pedidos dele)."""
     with _erros_payment():
-        return vinculos.salvar_vinculo(str(uid), body.contato_id, body.contato_nome)
+        return vinculos.salvar_vinculo(str(uid), body.contato_id, body.contato_nome, origem)
 
 
-@router.delete("/payments/{uid}/contato", dependencies=[Depends(require_auth)])
-def remover_contato(uid: UUID):
+@router.delete("/{origem}/{uid}/contato", dependencies=[Depends(require_auth)])
+def remover_contato(origem: vinculos.Origem, uid: UUID):
     """Volta ao contato automático."""
     with _erros_payment():
-        return vinculos.remover_vinculo(str(uid))
+        return vinculos.remover_vinculo(str(uid), origem)
 
 
 @router.post("/payments/{uid}/ignorar", dependencies=[Depends(require_auth)])

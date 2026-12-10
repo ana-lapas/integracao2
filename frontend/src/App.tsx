@@ -9,6 +9,7 @@ import { OrdersPage } from './pages/Orders';
 import { PaymentsPage } from './pages/Payments';
 import { ProductsPage } from './pages/Products';
 import { SettingsPage } from './pages/Settings';
+import { Toaster } from 'sonner';
 import { NavBar } from './components/NavBar';
 import { DebugConsole } from './components/DebugConsole';
 
@@ -18,9 +19,9 @@ const qc = new QueryClient({
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
-  if (loading) return <p style={{ padding: 24 }}>Carregando…</p>;
+  if (loading) return <p className="p-6">Carregando…</p>;
   if (!user) return <Navigate to="/login" replace />;
-  return <><NavBar />{children}</>;
+  return <div className="min-h-screen bg-slate-50"><NavBar /><main>{children}</main></div>;
 }
 
 export default function App() {
@@ -38,6 +39,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
         <DebugConsole />
+        <Toaster position="top-right" richColors closeButton duration={6000} containerAriaLabel="Notificações" />
       </BrowserRouter>
     </QueryClientProvider>
   );

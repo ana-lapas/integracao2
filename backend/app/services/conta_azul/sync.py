@@ -500,7 +500,7 @@ def _status_payment(s, uid: str) -> str:
     row = s.execute(text("SELECT status_envio FROM public.eskolare_payments WHERE eskolare_uid = CAST(:u AS uuid)"),
                     {"u": uid}).first()
     if row is None:
-        raise vinculos.PagamentoNaoEncontradoError("Pagamento não encontrado.")
+        raise vinculos.RegistroNaoEncontradoError("Pagamento não encontrado.")
     return row.status_envio
 
 

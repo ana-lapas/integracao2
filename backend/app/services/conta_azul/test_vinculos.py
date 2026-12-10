@@ -55,9 +55,19 @@ def test_salvar_usa_a_chave_do_pedido_e_a_tabela_do_ambiente(sessao):
 def test_pagamento_inexistente_ou_sem_pedido(sessao):
     primeiro = sessao.execute.return_value.mappings.return_value.first
     primeiro.return_value = None
-    with pytest.raises(vinculos.PagamentoNaoEncontradoError):
+    with pytest.raises(vinculos.RegistroNaoEncontradoError):
         vinculos.obter_vinculo("p")
     primeiro.return_value = {"customer_name": None, "customer_email": None}
     with pytest.raises(ValueError):
         vinculos.salvar_vinculo("p", "c", "n")
     sessao.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("origem,tabela", [("payments", "eskolare_payments"), ("orders", "eskolare_orders"),
+                                           ("customers", "eskolare_customers")])
+def test_mesma_chave_em_qualquer_origem(sessao, origem, tabela):
+    sessao.execute.return_value.mappings.return_value.first.side_effect = [
+        {"customer_name": "Ana", "customer_email": "Ana@X.com"}, None]
+    assert vinculos.obter_vinculo("u", origem)["vinculo"] is None
+    cliente, vinculo = sessao.execute.call_args_list
+    assert f"public.{tabela}" in str(cliente.args[0]) and vinculo.args[1] == {"c": "ana@x.com"}

@@ -6,7 +6,7 @@ import type { SyncProgress, SyncStreamDone } from '../types';
 /**
  * Sync via SSE exposto como mutation do TanStack + progresso.
  *
- * DRY: Dashboard e Customers usam isto com o mesmo <SyncButton>.
+ * DRY: usado pelos botões de components/BotoesSync.tsx e pelo envio em massa.
  * Operação longa disparada pela UI deve SEMPRE ir por aqui (stream com
  * progresso), nunca pelo endpoint bloqueante — esse fica para cron/CLI.
  *

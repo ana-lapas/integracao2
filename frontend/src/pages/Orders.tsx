@@ -1,34 +1,41 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { ReceiptText } from 'lucide-react';
 import { api } from '../lib/api';
-import { SyncButton } from '../components/SyncButton';
+import { AcoesLinha } from '../components/AcoesLinha';
+import { BarraFiltros, CampoBusca, CampoFiltro, Periodo } from '../components/BarraFiltros';
+import { SyncEskolare } from '../components/BotoesSync';
+import { BulkActionBar } from '../components/BulkActionBar';
+import { EditContatoModal } from '../components/EditContatoModal';
 import { OrderDetails, StatusBadge } from '../components/OrderDetails';
-import { Botao, CardResumo, Chip, Paginacao } from '../components/ui';
-import { useSyncStreamMutation } from '../hooks/useSyncStreamMutation';
+import { Cabecalho, CardResumo, Chip, EnvioBadge, Paginacao } from '../components/ui';
+import { useEnvioContaAzul } from '../hooks/useEnvioContaAzul';
+import { useSyncPedidos } from '../hooks/useSyncEskolare';
 import { mensagemErro } from '../lib/apiError';
+import { acoesDoPedido, envioDoPedido } from '../lib/envioStatus';
 import { ui } from '../lib/estilos';
 import { ORDER_STATUS, STATUS_CARDS, fmtBRL, fmtCPF, fmtData, statusCor, statusLabel } from '../lib/orderStatus';
 import type { EskolareOrder, OrdersPage as OrdersResponse } from '../types';
 
 const PAGE_SIZE = 50;
-export const SYNC_ORDERS_ENDPOINT = '/api/v1/eskolare/sync/orders/stream';
-const INVALIDATE = ['orders'];
 
 interface Filtros { status: string[]; cycle: string; search: string; dateFrom: string; dateTo: string; }
 const FILTROS_VAZIOS: Filtros = { status: [], cycle: '', search: '', dateFrom: '', dateTo: '' };
 
-/** Aba de orders: sync com progresso (SSE) + cards + filtros + tabela + drawer de detalhes. */
+/** Aba de pedidos. Enviar/ignorar um pedido age sobre todos os pagamentos autorizados dele. */
 export function OrdersPage() {
   const [offset, setOffset] = useState(0);
   const [searchParams] = useSearchParams();
   // ?search=<nº do pedido> abre a aba já filtrada (link "Ver pedido" em Pagamentos)
   const [filtros, setFiltros] = useState<Filtros>({ ...FILTROS_VAZIOS, search: searchParams.get('search') ?? '' });
-  const [selecionada, setSelecionada] = useState<EskolareOrder | null>(null);
-  const sync = useSyncStreamMutation(SYNC_ORDERS_ENDPOINT, INVALIDATE);
+  const [aberto, setAberto] = useState<EskolareOrder | null>(null);
+  const [editando, setEditando] = useState<string | null>(null);
+  const sync = useSyncPedidos();
+  const envio = useEnvioContaAzul(['pedido', 'pedidos']);
 
-  // Qualquer mudança de filtro volta para a 1ª página
-  const mudar = (patch: Partial<Filtros>) => { setFiltros(f => ({ ...f, ...patch })); setOffset(0); };
+  // Mudar filtro volta à 1ª página e limpa a seleção (não enviar o que saiu da vista)
+  const mudar = (patch: Partial<Filtros>) => { setFiltros(f => ({ ...f, ...patch })); setOffset(0); envio.limpar(); };
   const alternarStatus = (s: string) =>
     mudar({ status: filtros.status.includes(s) ? filtros.status.filter(x => x !== s) : [...filtros.status, s] });
 
@@ -52,20 +59,16 @@ export function OrdersPage() {
 
   const resumo = orders.data?.resumo;
   const total = orders.data?.total ?? 0;
+  const linhas = (orders.data?.items ?? []).map(o => ({ o, id: o.eskolare_uid, acoes: acoesDoPedido(o) }));
+  const enviaveis = linhas.filter(l => l.acoes.enviar.length).map(l => ({ id: l.id, uids: l.acoes.enviar }));
 
   return (
     <div className={ui.pagina}>
-      <h1 className={ui.titulo}>🧾 Pedidos</h1>
-
-      <div className="mb-4">
-        <SyncButton
-          mutation={sync.mutation}
-          progress={sync.progress}
-          label="🔄 Sincronizar Pedidos"
-          successLabel={(d) => `${d.total} pedidos processados, ${d.inseridos} gravados, ${d.erros} erros (${d.duracao_s}s)`}
-        />
-        <div className="mt-1.5 text-[13px] text-slate-500">Última sync: {fmtData(resumo?.ultima_sync ?? null)}</div>
-      </div>
+      <Cabecalho icone={ReceiptText} titulo="Pedidos"
+        descricao="Pedidos baixados da Eskolare. Enviar ou ignorar um pedido vale para todos os pagamentos autorizados dele.">
+        <SyncEskolare mutation={sync.mutation} progress={sync.progress} ultima={fmtData(resumo?.ultima_sync ?? null)}
+          resumo={d => `${d.total} pedidos processados, ${d.inseridos} gravados, ${d.erros} erros.`} />
+      </Cabecalho>
 
       {/* Cards: visão geral (não depende dos filtros) */}
       <div className="mb-5 flex flex-wrap gap-3">
@@ -73,27 +76,18 @@ export function OrdersPage() {
         {STATUS_CARDS.map(s => <CardResumo key={s} titulo={statusLabel(s)} valor={resumo?.por_status[s] ?? 0} cor={statusCor(s)} />)}
       </div>
 
-      {/* Filtros */}
-      <div className={`${ui.card} mb-4`}>
-        <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label="Filtrar por status">
-          {Object.keys(ORDER_STATUS).map(s => (
-            <Chip key={s} ativo={filtros.status.includes(s)} onClick={() => alternarStatus(s)}>{statusLabel(s)}</Chip>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-center gap-3 text-[13px] text-slate-600">
-          <label>Ciclo: <input type="number" min={2000} max={2100} value={filtros.cycle} placeholder="2026"
-            onChange={e => mudar({ cycle: e.target.value })} className={`${ui.input} w-24`} /></label>
-          <label>Busca: <input value={filtros.search} placeholder="nº do pedido ou cliente" maxLength={100}
-            onChange={e => mudar({ search: e.target.value })} className={`${ui.input} w-56`} /></label>
-          <label>Criado de: <input type="date" value={filtros.dateFrom} onChange={e => mudar({ dateFrom: e.target.value })} className={ui.input} /></label>
-          <label>até: <input type="date" value={filtros.dateTo} onChange={e => mudar({ dateTo: e.target.value })} className={ui.input} /></label>
-          <Botao onClick={() => mudar(FILTROS_VAZIOS)}>Limpar</Botao>
-          <span>{total} encontrados</span>
-        </div>
-      </div>
+      <BarraFiltros total={total} ativo={JSON.stringify(filtros) !== JSON.stringify(FILTROS_VAZIOS)} onLimpar={() => mudar(FILTROS_VAZIOS)}
+        chips={Object.keys(ORDER_STATUS).map(s => (
+          <Chip key={s} ativo={filtros.status.includes(s)} onClick={() => alternarStatus(s)}>{statusLabel(s)}</Chip>
+        ))}>
+        <CampoBusca valor={filtros.search} placeholder="Nº do pedido ou cliente" onChange={search => mudar({ search })} />
+        <CampoFiltro label="Ciclo" className="w-24" type="number" min={2000} max={2100} value={filtros.cycle} placeholder="2026"
+          onChange={e => mudar({ cycle: e.target.value })} />
+        <Periodo label="Criado em" de={filtros.dateFrom} ate={filtros.dateTo} onChange={mudar} />
+      </BarraFiltros>
 
       {orders.isLoading && <p>Carregando…</p>}
-      {orders.isError && <p className={ui.erro}>❌ {mensagemErro(orders.error)}</p>}
+      {orders.isError && <p className={ui.erro}>{mensagemErro(orders.error)}</p>}
 
       {orders.data && (
         <>
@@ -101,29 +95,47 @@ export function OrdersPage() {
             <table className={ui.tabela}>
               <thead>
                 <tr>
+                  <th className={ui.th}>
+                    <input type="checkbox" aria-label="Selecionar todos desta página" disabled={!enviaveis.length || envio.ocupado}
+                      checked={enviaveis.length > 0 && enviaveis.every(l => envio.marcados.has(l.id))}
+                      onChange={e => envio.marcar(enviaveis, e.target.checked)} />
+                  </th>
                   <th className={ui.th}>Número</th><th className={ui.th}>Cliente</th><th className={ui.th}>CPF</th><th className={ui.th}>Alunos</th>
-                  <th className={ui.th}>Status</th><th className={`${ui.th} text-right!`}>Total</th><th className={ui.th}>Atualizado</th><th className={ui.th}>Ações</th>
+                  <th className={ui.th}>Status</th><th className={`${ui.th} text-right!`}>Total</th><th className={ui.th}>Atualizado</th>
+                  <th className={ui.th}>Envio ao CA</th><th className={`${ui.th} text-right!`}>Ações</th>
                 </tr>
               </thead>
               <tbody>
-                {orders.data.items.map(o => {
+                {linhas.map(({ o, id, acoes }) => {
                   const n = o.groups?.length ?? 0;
                   return (
-                    <tr key={o.eskolare_uid} className={ui.linha}>
-                      <td className={ui.td}>{o.order_number}</td>
+                    <tr key={id} onClick={() => setAberto(o)} className={`${ui.linha} cursor-pointer ${envio.marcados.has(id) ? 'bg-blue-50' : ''}`}>
+                      <td className={ui.td} onClick={e => e.stopPropagation()} title={acoes.motivo ?? undefined}>
+                        <input type="checkbox" aria-label={`Selecionar ${o.order_number}`} checked={envio.marcados.has(id)}
+                          disabled={!acoes.enviar.length || envio.ocupado} onChange={e => envio.marcar([{ id, uids: acoes.enviar }], e.target.checked)} />
+                      </td>
+                      <td className={`${ui.td} whitespace-nowrap`}>{o.order_number}</td>
                       <td className={ui.td}>{o.customer_name ?? '—'}</td>
-                      <td className={ui.td}>{fmtCPF(o.customer_cpf)}</td>
+                      <td className={`${ui.td} whitespace-nowrap`}>{fmtCPF(o.customer_cpf)}</td>
                       <td className={ui.td}>{n === 1 ? '1 aluno' : `${n} alunos`}</td>
                       <td className={ui.td}><StatusBadge status={o.status} /></td>
-                      <td className={`${ui.td} text-right`}>{fmtBRL(o.total)}</td>
-                      <td className={ui.td}>{fmtData(o.date_updated)}</td>
-                      <td className={ui.td}><Botao onClick={() => setSelecionada(o)}>Detalhes</Botao></td>
+                      <td className={`${ui.td} text-right whitespace-nowrap`}>{fmtBRL(o.total)}</td>
+                      <td className={`${ui.td} whitespace-nowrap`}>{fmtData(o.date_updated)}</td>
+                      <td className={ui.td}><EnvioBadge status={envioDoPedido(o)} /></td>
+                      <td className={ui.td}>
+                        <AcoesLinha onDetalhes={() => setAberto(o)} onEditar={() => setEditando(id)} envio={{
+                          acoes, ocupado: envio.ocupado,
+                          onEnviar: () => envio.enviar([{ id, uids: acoes.enviar }]),
+                          onIgnorar: () => envio.ignorar({ id, uids: acoes.ignorar }, o.order_number),
+                          onRestaurar: () => envio.restaurar({ id, uids: acoes.restaurar }),
+                        }} />
+                      </td>
                     </tr>
                   );
                 })}
-                {orders.data.items.length === 0 && (
-                  <tr><td className={ui.td} colSpan={8}>
-                    {resumo?.total ? 'Nenhum pedido com esses filtros.' : 'Nenhum pedido sincronizado. Clique em “Sincronizar Pedidos”.'}
+                {linhas.length === 0 && (
+                  <tr><td className={ui.td} colSpan={10}>
+                    {resumo?.total ? 'Nenhum pedido com esses filtros.' : 'Nenhum pedido. Clique em “Sincronizar Eskolare”.'}
                   </td></tr>
                 )}
               </tbody>
@@ -133,7 +145,9 @@ export function OrdersPage() {
         </>
       )}
 
-      {selecionada && <OrderDetails order={selecionada} onClose={() => setSelecionada(null)} />}
+      <BulkActionBar envio={envio} />
+      {aberto && <OrderDetails order={aberto} onClose={() => setAberto(null)} />}
+      {editando && <EditContatoModal alvo={{ origem: 'orders', uid: editando }} onClose={() => setEditando(null)} />}
     </div>
   );
 }

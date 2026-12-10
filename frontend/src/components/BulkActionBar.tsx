@@ -1,30 +1,20 @@
-import type { UseMutationResult } from '@tanstack/react-query';
-import { Botao } from './ui';
-import type { SyncProgress, SyncStreamDone } from '../types';
+import { BotaoEnviar } from './BotoesSync';
+import { Botao, Progresso } from './ui';
+import type { EnvioContaAzul } from '../hooks/useEnvioContaAzul';
+import { plural } from '../lib/envioResultado';
 
-interface Props {
-  selecionados: number;
-  dryRun: boolean;
-  pronto: boolean;   // status do Conta Azul já carregado
-  envio: UseMutationResult<SyncStreamDone, Error, { payment_uids: string[] }>;
-  progress: SyncProgress | null;
-  onEnviar: () => void;
-  onLimpar: () => void;
-}
-
-const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
-
-/** Barra fixa no rodapé: seleção, progresso e resultado do envio (em massa ou individual). */
-export function BulkActionBar({ selecionados, dryRun, pronto, envio, progress, onEnviar, onLimpar }: Props) {
-  const { isPending, data, error } = envio;
-  if (!selecionados && !isPending && !data && !error) return null;
+/** Barra flutuante no rodapé: seleção, progresso e resultado do envio (em massa ou individual). */
+export function BulkActionBar({ envio: e }: { envio: EnvioContaAzul }) {
+  const { isPending, data, error } = e.envio;
+  const n = e.marcados.size;
+  if (!n && !isPending && !data && !error) return null;
 
   return (
-    <div className="fixed inset-x-0 bottom-0 z-[800] box-border border-0 border-t border-slate-200 bg-white px-6 py-3 font-sans text-sm text-slate-800 shadow-[0_-4px_12px_rgba(0,0,0,.08)]">
-      {!isPending && error && <div role="alert" className="mb-2 text-red-700">❌ {error.message}</div>}
+    <div className="fixed bottom-5 left-1/2 z-[800] box-border w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-slate-200 bg-white px-5 py-3 font-sans text-sm text-slate-800 shadow-xl">
+      {!isPending && error && <div role="alert" className="mb-2 text-red-700">{error.message}</div>}
       {!isPending && data && (
         <div role="status" className="mb-2">
-          {data.erros ? '⚠️' : '✅'} {data.dry_run && <strong>[simulação, nada foi enviado] </strong>}
+          {data.dry_run && <strong>Simulação, nada foi enviado: </strong>}
           {plural(data.receitas ?? 0, 'receita', 'receitas')}, {plural(data.baixas ?? 0, 'baixa', 'baixas')}, {plural(data.erros, 'erro', 'erros')}
           {!!data.verificar_manual && `, ${data.verificar_manual} para verificar no Conta Azul`}
           {!!data.pulados?.length && (
@@ -38,25 +28,18 @@ export function BulkActionBar({ selecionados, dryRun, pronto, envio, progress, o
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-3">
-        {isPending ? (
-          <>
-            <span>⏳ {dryRun ? 'Simulando' : 'Enviando'} {plural(envio.variables.payment_uids.length, 'pagamento', 'pagamentos')}…</span>
-            {progress?.total ? <progress value={progress.atual} max={progress.total} /> : <progress />}
-          </>
-        ) : (
-          <>
-            {selecionados > 0 && (
-              <>
-                <strong>{plural(selecionados, 'pagamento selecionado', 'pagamentos selecionados')}</strong>
-                <Botao tom="primario" disabled={!pronto} onClick={onEnviar}>Enviar para Conta Azul</Botao>
-                {dryRun && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">🧪 modo simulação</span>}
-              </>
-            )}
-            <Botao onClick={onLimpar}>{selecionados ? 'Limpar' : 'Fechar'}</Botao>
-          </>
-        )}
-      </div>
+      {isPending ? (
+        <Progresso progress={e.progress} rotulo={e.dryRun ? 'Simulando envio…' : 'Enviando para o Conta Azul…'} />
+      ) : (
+        <div className="flex flex-wrap items-center gap-3">
+          {n > 0 && (
+            <BotaoEnviar dryRun={e.dryRun} disabled={e.ocupado} onClick={() => e.enviar([...e.marcados].map(([id, uids]) => ({ id, uids })))}>
+              Enviar {plural(n, 'selecionado', 'selecionados')} para Conta Azul
+            </BotaoEnviar>
+          )}
+          <Botao tom="discreto" onClick={() => { e.limpar(); e.envio.reset(); }}>{n ? 'Limpar seleção' : 'Fechar'}</Botao>
+        </div>
+      )}
     </div>
   );
 }

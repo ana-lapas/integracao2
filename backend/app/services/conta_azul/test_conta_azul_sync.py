@@ -342,7 +342,7 @@ def test_ignorar_grava_e_recusa_o_que_ja_foi_enviado():
         s.commit.assert_not_called()
     with patch.object(sync, "SessionLocal") as sl:
         _sessao_acao(sl, status=None)
-        with pytest.raises(sync.vinculos.PagamentoNaoEncontradoError):
+        with pytest.raises(sync.vinculos.RegistroNaoEncontradoError):
             sync.ignorar_payment("u")
 
 

@@ -55,7 +55,7 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 - [x] Backend: `sync.py` (SSE + 1 receita com N parcelas por payment + baixas)
 - [x] Backend: endpoints (status, connect-url, callback, sync/stream, sync)
 - [x] Backend: flag `CONTA_AZUL_DRY_RUN` para testar payloads sem gravar no CA real
-- [x] Frontend: botão "Sincronizar Conta Azul" e status da conexão no Dashboard (`ContaAzulCard`)
+- [x] Frontend: botão "Sincronizar Conta Azul" e status da conexão no Dashboard (`FluxoCard`); conexão em Configurações (`ConexaoContaAzul`)
 - [x] Testes: `test_auth.py`, `test_receitas.py`, `test_conta_azul_sync.py`
 - [x] Ambientes do CA (`CONTA_AZUL_ENV`): credencial e tabelas `_dev` isoladas da produção
 - [x] Produtos (`/products`): sync + mapeamento produto → categoria do CA
@@ -125,19 +125,22 @@ backend/app/
 - **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products` e `eskolare_customer_contato_ca`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
 - **Categoria no CA**: vem de `eskolare_products` (uid → título → padrão), nunca do mapeamento do Sophia.
 - **Contato no CA**: vínculo manual (`eskolare_customer_contato_ca`) primeiro; sem vínculo, match automático por nome.
+- **Conferência de clientes** (`integrations/eskolare/conferencia.py`): só leitura, só informativa. Lê `student_responsible` e `conta_azul_contato` (esta sem `tabela()`, de propósito: só o nome). Nunca usar no sync.
 - **`status_envio = 'IGNORADO'`**: nunca enviar. Order com todos os payments ignorados não gera receita.
 - **Conta Azul `DRY_RUN`**: Se `CONTA_AZUL_DRY_RUN=true`, as funções de `criar_evento_financeiro` e `realizar_baixa` apenas logam o payload e retornam um ID falso, sem chamar a API.
 
 ### Frontend
 - Frontend **só** chama FastAPI. Nunca `api.eskolare.com` nem `api-v2.contaazul.com`
-- **Estilo**: Tailwind v4 **sem preflight**; classes comuns em `lib/estilos.ts` e componentes em `components/ui.tsx`. Telas antigas ainda usam estilo inline.
+- **Estilo**: Tailwind v4 **sem preflight**; classes comuns em `lib/estilos.ts`, componentes em `components/ui.tsx`, filtros em `BarraFiltros.tsx` (sem bordas). Ícones: `lucide-react`.
+- **Botões de sync (padrão obrigatório)**, em `components/BotoesSync.tsx`: `BotaoBaixar` (⬇️ azul, "Sincronizar Eskolare") e `BotaoEnviar` (⬆️ verde, "Enviar para Conta Azul"). Nunca criar outro.
+- **Ações de linha**: `AcoesLinha` (ícones no hover). **Feedback**: toast (`sonner`) em toda ação de sucesso ou erro.
 - React usa `invalidateQueries` (não `st.rerun()`)
 - **Nunca** rebuildar frontend para trocar `VITE_*` — `entrypoint.sh` gera `env-config.js` em runtime
 
 ### Observabilidade e performance
 - **Logging**: módulos só fazem `logging.getLogger(__name__)`. Configuração única em `app/core/logging.py`. Nunca `print`.
 - **Logs com `rid`**: O front envia `X-Request-ID`, aparece nos logs do backend e no painel 🐞.
-- **Operação longa = SSE com progresso** (`useSyncStreamMutation` + `SyncButton progress`). Endpoint bloqueante só para cron/CLI.
+- **Operação longa = SSE com progresso** (`useSyncStreamMutation` + `<Progresso>`). Endpoint bloqueante só para cron/CLI.
 - **Escrita em lote**: 1 transação por página. Nunca commit por linha.
 
 ---

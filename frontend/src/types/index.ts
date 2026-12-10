@@ -35,6 +35,8 @@ export interface EskolareOrder {
   date_invoiced: string | null; date_delivered: string | null;
   groups: OrderGroup[] | null; payments: OrderPayment[] | null; tags: string[] | null;
   is_reverted: boolean | null; status_envio: SyncStatus | null; sincronizado_em: string | null;
+  /** Pagamentos autorizados (de eskolare_payments, não do snapshot `payments`) */
+  pagamentos_envio: { uid: string; status_envio: SyncStatus | null }[];
 }
 
 /** Resposta de GET /api/v1/eskolare/orders */
@@ -79,12 +81,23 @@ export interface EskolareCustomer {
   eskolare_uid: string; full_name: string | null; email: string | null;
   tax_document: string | null; phone_number: string | null;
   status: string | null; is_active: boolean | null; sincronizado_em: string | null;
+  nome_pedido: string | null;                                   // nome usado nos pedidos do mesmo e-mail
+  sophia: { nome: string | null; por: 'nome' | 'email' } | null;   // existe em student_responsible
+  conta_azul: { nome: string } | null;                          // existe em conta_azul_contato
+  origem: OrigemCliente;
+  contato_ca: { nome: string | null; origem: 'manual' | 'automatico' } | null;   // o que o envio vai usar
 }
 
-/** Resposta paginada de GET /api/v1/eskolare/customers */
-export interface CustomersPage { total: number; items: EskolareCustomer[]; }
+export type OrigemCliente = 'sophia_conta_azul' | 'sophia' | 'conta_azul' | 'eskolare';
 
-/** Progresso exibido na barra do SyncButton */
+/** Resposta paginada de GET /api/v1/eskolare/customers */
+export interface CustomersPage {
+  total: number;
+  items: EskolareCustomer[];
+  resumo: { total: number; por_origem: Partial<Record<OrigemCliente, number>>; vinculados: number };
+}
+
+/** Progresso exibido em <Progresso> */
 export interface SyncProgress { atual: number; total: number; }
 
 /** Eventos SSE de POST /api/v1/eskolare/sync/customers/stream (ver SPEC_CUSTOMERS.md) */
@@ -107,8 +120,8 @@ export interface ContaAzulSyncExtras {
 /** GET /api/v1/conta-azul/contatos (documento já mascarado) */
 export interface ContatoContaAzul { id: string; nome: string; documento: string | null; email: string | null; }
 
-/** GET/PUT/DELETE /api/v1/conta-azul/payments/{uid}/contato */
-export interface PaymentContato {
+/** GET/PUT/DELETE /api/v1/conta-azul/{payments|orders|customers}/{uid}/contato */
+export interface ContatoVinculado {
   customer_name: string | null; customer_email: string | null;
   vinculo: { id: string; nome: string | null } | null;
 }

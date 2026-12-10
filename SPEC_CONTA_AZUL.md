@@ -225,7 +225,7 @@ Config por `ContaAzulSettings` (sem `load_dotenv`/`os.getenv` soltos). Logs sem 
 - `_payments_elegiveis()` — JOIN com `eskolare_orders`: `p.status = 'authorized'`, mesma regra de status/tentativas, e entrada do JSONB com `payment_uid = p.eskolare_uid` e `baixa_id` nulo.
 - `_baixar_payment(payment, entradas)` — loop pelas entradas do payment: `buscar_baixa` → `realizar_baixa` → grava `baixa_id` (commit).
 - `_sync_eventos()` — `starting` → `started{total_estimado, dry_run}` → `progress{fase, page, total_so_far, total_estimado, inseridos, erros, dry_run}` (a cada 10 itens e no fim de cada fase) → `done{total, inseridos, erros, receitas, baixas, aguardando, sem_mapeamento, dry_run, duracao_s}`.
-  Mesmas chaves do Eskolare → `useSyncStreamMutation`/`SyncButton` funcionam sem mudança.
+  Mesmas chaves do Eskolare → `useSyncStreamMutation`/`Progresso` funcionam sem mudança.
 - Lock de execução: `pg_try_advisory_lock(hashtext('ca_sync'))`; ocupado → SSE `error: "Sincronização já em andamento"`.
 - `sync_conta_azul()` (bloqueante, cron) e `sync_conta_azul_stream()` (SSE, trata `GeneratorExit` como em `payment_sync.py`). Reutiliza `_sse` de `eskolare/customer_sync.py`.
 - Logger `conta_azul.sync`; linha de log por item com `order_number`/`code`, sem CPF/token.
@@ -245,7 +245,7 @@ Config por `ContaAzulSettings` (sem `load_dotenv`/`os.getenv` soltos). Logs sem 
 | POST | `/sync-categorias` | JWT | `{atualizadas}`; desconectado → 409, erro do CA → 502 |
 | POST | `/sync/bulk` | JWT | `{payment_uids: [1..500]}` → SSE (também no envio individual) |
 | GET | `/contatos?search=` | JWT | mín. 3 letras → `[{id, nome, documento mascarado, email}]`; 409/502 |
-| GET/PUT/DELETE | `/payments/{uid}/contato` | JWT | `{customer_name, customer_email, vinculo}`; PUT `{contato_id, contato_nome}` |
+| GET/PUT/DELETE | `/{payments\|orders\|customers}/{uid}/contato` | JWT | `{customer_name, customer_email, vinculo}`; PUT `{contato_id, contato_nome}` |
 | POST | `/payments/{uid}/ignorar`, `/payments/{uid}/restaurar` | JWT | 404 inexistente, 409 já enviado ou sync em andamento |
 
 Em `/api/v1/eskolare` (todas com JWT):
@@ -262,15 +262,21 @@ Em `/api/v1/eskolare` (todas com JWT):
 - `src/hooks/useContaAzulStatus.ts`: `useQuery(['conta-azul-status'])` → `GET /status`.
 - `Dashboard.tsx`:
   - Card "Conta Azul": no topo. 🟢 Conectado ao Conta Azul + **Desconectar** (em produção, **Reconectar**) / 🔴 Desconectado + **Conectar Conta Azul** (`GET /connect-url` → `window.location.href = url`); badge **🧪 DRY_RUN** quando ativo; pendentes/erros/verificar manual.
-  - `SyncButton` "🔄 Sincronizar Conta Azul" via `useSyncStreamMutation('/api/v1/conta-azul/sync/stream', ['conta-azul-status','orders','payments'])`; desabilitado se desconectado **e** não DRY_RUN.
+  - `BotaoEnviar` "Enviar para Conta Azul" via `useSyncStreamMutation('/api/v1/conta-azul/sync/stream', ['conta-azul-status','orders','payments'])`; desabilitado se desconectado **e** não DRY_RUN.
   - Ao voltar com `?conta_azul=sucesso|erro`: mensagem + `invalidateQueries(['conta-azul-status'])` + limpar o query param.
 - Frontend nunca chama `api-v2.contaazul.com` (só o redirect de login do OAuth, que é navegação).
 
 ### Telas
-- `pages/Payments.tsx` (`/payments`): seleção + barra de envio (`BulkActionBar`), ações por linha (✏️ 🚀 🗑️/↩️) e `EditPaymentModal`.
+- `pages/Dashboard.tsx`: `FluxoCard` em 3 passos: baixar tudo (clientes → pedidos → pagamentos → produtos, para na 1ª falha), revisar, enviar todos os pendentes (com confirmação).
+- `pages/Payments.tsx` e `pages/Orders.tsx`: seleção + barra de envio (`BulkActionBar`), ações por linha (`AcoesLinha`) e `EditContatoModal`, via `useEnvioContaAzul`.
+  Um pedido age sobre todos os seus pagamentos autorizados (`pagamentos_envio`); pedido sem pagamento autorizado só vai no envio geral.
+- `pages/Customers.tsx`: ✓/✗ no Sophia e no Conta Azul, origem, vínculo no CA e edição do contato.
+  - `GET /eskolare/customers?search&origem` → cada item com `nome_pedido, sophia, conta_azul, origem, contato_ca`; `resumo` com `por_origem` e `vinculados`.
+  - Presença: nome normalizado (cadastro ou pedido); no Sophia (`student_responsible`), também e-mail. `conta_azul` lê sempre `conta_azul_contato` (produção).
+  - `contato_ca` é do ambiente atual: vínculo `manual` ou contato `automatico` de um envio anterior.
 - `pages/Products.tsx` (`/products`): sincronizar, buscar, filtrar Todos/Pendentes/Mapeados; o select de categoria salva na hora.
 - `pages/Settings.tsx` (`/settings`): conta financeira e categoria padrão; "Sincronizar Categorias do CA".
-- `ContaAzulCard`: selo "Conta de teste" / "Produção".
+- Conexão OAuth: `ConexaoContaAzul`, em Configurações. O callback volta para o Dashboard, que mostra o toast.
 
 ## Testes
 - `test_receitas.py`: `escolher_categoria` (maior linha; sem linhas → padrão; sem mapeamento → `mapeado=False`); `montar_descricao` (≤ 200, corta título inteiro, `(+X itens)`); `montar_parcelas` (N=1; N=3 com resíduo na última; soma = valor; 31/01 → 28/02); `metodo_pagamento_ca`; payload de receita com N parcelas e baixa (`httpx.MockTransport`); 401 → refresh + retry; 400 no doc → recria sem doc; DRY_RUN sem HTTP.
@@ -283,7 +289,7 @@ Em `/api/v1/eskolare` (todas com JWT):
 - [x] `receitas.py` (+ `test_receitas.py`)
 - [x] `sync.py` (+ `test_conta_azul_sync.py`)
 - [x] `api/v1/conta_azul.py` + `main.py`
-- [x] Frontend: card de status + botão no Dashboard (`components/ContaAzulCard.tsx`)
+- [x] Frontend: card de status + botão no Dashboard (hoje `FluxoCard` + `ConexaoContaAzul`)
 - [x] Ambientes (`CONTA_AZUL_ENV`), produtos e configurações (backend + telas + SQL)
 - [ ] Cadastrar `redirect_uri` no painel do CA
 - [ ] Conectar a conta de teste → sincronizar categorias → salvar configuração → sincronizar e mapear produtos

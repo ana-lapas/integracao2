@@ -177,7 +177,11 @@ _COLUNAS_LISTA = """
     total, subtotal_price, discount_amount, interest_amount, tax_amount,
     addition_amount, invoiced_amount,
     date_created, date_updated, date_authorized, date_invoiced, date_delivered,
-    groups, payments, tags, is_reverted, status_envio, sincronizado_em
+    groups, payments, tags, is_reverted, status_envio, sincronizado_em,
+    (SELECT COALESCE(jsonb_agg(jsonb_build_object('uid', p.eskolare_uid, 'status_envio', p.status_envio)
+                               ORDER BY p.code), '[]'::jsonb)
+     FROM public.eskolare_payments p
+     WHERE p.order_uid = eskolare_orders.eskolare_uid AND p.status = 'authorized') AS pagamentos_envio
 """
 
 

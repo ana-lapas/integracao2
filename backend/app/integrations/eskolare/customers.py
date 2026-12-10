@@ -3,11 +3,14 @@
 Responsabilidade única: traduzir o dict da API para SQL. Não faz HTTP.
 """
 import logging
+from collections import Counter
 from typing import Any
 
 from sqlalchemy import text
 
 from app.database import SessionLocal
+from app.services.conta_azul.receitas import _normalizar_chave
+from .conferencia import carregar_fontes, conferir
 from .utils import (
     full_name, gravar_lote, log_erro, normalizar_cpf, normalizar_email, normalizar_phone,
 )
@@ -102,29 +105,34 @@ def _executar_um(params: dict[str, Any]) -> None:
         session.commit()
 
 
-def listar_customers(limit: int, offset: int, status: str | None = None) -> dict:
-    """Lista paginada de customers já sincronizados.
+def listar_customers(limit: int, offset: int, status: str | None = None,
+                     search: str | None = None, origem: str | None = None) -> dict:
+    """Customers + em quais sistemas cada um existe (ver conferencia.py).
 
-    Retorna {"total": int, "items": [...]}. Filtro opcional por status.
-    SQL 100% parametrizado (sem interpolação de entrada do usuário).
+    Retorna {"total", "items", "resumo": {"total", "por_origem", "vinculados"}}. `resumo`
+    ignora os filtros. Filtra e pagina em memória: a origem é calculada por nome
+    normalizado (o banco não tem `unaccent`) e são só algumas centenas de linhas.
     """
-    filtro = "WHERE status = :status" if status else ""
-    params = {"limit": limit, "offset": offset, "status": status}
     with SessionLocal() as session:
-        total = session.execute(
-            text(f"SELECT COUNT(*) FROM public.eskolare_customers {filtro}"), params
-        ).scalar_one()
-        rows = session.execute(
-            text(f"""
-                SELECT eskolare_uid, full_name, email, tax_document, phone_number,
-                       status, is_active, sincronizado_em
-                FROM public.eskolare_customers {filtro}
-                ORDER BY full_name NULLS LAST, eskolare_uid
-                LIMIT :limit OFFSET :offset
-            """),
-            params,
-        ).mappings().all()
-    return {"total": total, "items": [dict(r) for r in rows]}
+        rows = session.execute(text("""
+            SELECT eskolare_uid, full_name, email, tax_document, phone_number,
+                   status, is_active, sincronizado_em
+            FROM public.eskolare_customers
+            ORDER BY full_name NULLS LAST, eskolare_uid
+        """)).mappings().all()
+        fontes = carregar_fontes(session) if rows else []
+    todos = conferir([dict(r) for r in rows], fontes)
+
+    termo = _normalizar_chave(search)
+    items = [c for c in todos
+             if (not status or c["status"] == status) and (not origem or c["origem"] == origem)
+             and (not termo or any(termo in _normalizar_chave(c[k]) for k in ("full_name", "nome_pedido", "email")))]
+    return {
+        "total": len(items),
+        "items": items[offset:offset + limit],
+        "resumo": {"total": len(todos), "por_origem": dict(Counter(c["origem"] for c in todos)),
+                   "vinculados": sum(c["contato_ca"] is not None for c in todos)},
+    }
 
 
 def _log_erro(servico: str, entidade_uid: str | None, payload: dict,
