@@ -1,7 +1,8 @@
 // App.tsx
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useAuth } from './hooks/useAuth';
+import { useContaAzulStatus } from './hooks/useContaAzulStatus';
 import { LoginPage } from './pages/Login';
 import { DashboardPage } from './pages/Dashboard';
 import { CustomersPage } from './pages/Customers';
@@ -11,18 +12,31 @@ import { PaymentsPage } from './pages/Payments';
 import { ProductsPage } from './pages/Products';
 import { SettingsPage } from './pages/Settings';
 import { Toaster } from 'sonner';
-import { NavBar } from './components/NavBar';
+import { Topo } from './components/Topo';
 import { DebugConsole } from './components/DebugConsole';
 
 const qc = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 30_000 } },
 });
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+/** Páginas protegidas. Layout único: o topo permanece montado e só o conteúdo troca, com transição. */
+function Layout() {
   const { user, loading } = useAuth();
-  if (loading) return <p className="p-6">Carregando…</p>;
+  if (loading) return <p role="status" className="p-6 text-sm text-slate-500">Abrindo a Conciliação…</p>;
   if (!user) return <Navigate to="/login" replace />;
-  return <div className="min-h-screen bg-slate-50"><NavBar /><main>{children}</main></div>;
+  return <Paginas />;
+}
+
+/** Separado do Layout: só consulta o status com o usuário logado. */
+function Paginas() {
+  const { pathname } = useLocation();
+  const simulacao = useContaAzulStatus().data?.dry_run ?? false;
+  return (
+    <div className="min-h-screen bg-slate-50" style={{ '--topo': simulacao ? '5.5rem' : '3.5rem' } as React.CSSProperties}>
+      <Topo simulacao={simulacao} />
+      <main key={pathname} className="animate-pagina"><Outlet /></main>
+    </div>
+  );
 }
 
 export default function App() {
@@ -31,13 +45,15 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
-          <Route path="/customers" element={<ProtectedRoute><CustomersPage /></ProtectedRoute>} />
-          <Route path="/identities" element={<ProtectedRoute><IdentitiesPage /></ProtectedRoute>} />
-          <Route path="/orders" element={<ProtectedRoute><OrdersPage /></ProtectedRoute>} />
-          <Route path="/payments" element={<ProtectedRoute><PaymentsPage /></ProtectedRoute>} />
-          <Route path="/products" element={<ProtectedRoute><ProductsPage /></ProtectedRoute>} />
-          <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+          <Route element={<Layout />}>
+            <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/customers" element={<CustomersPage />} />
+            <Route path="/identities" element={<IdentitiesPage />} />
+            <Route path="/orders" element={<OrdersPage />} />
+            <Route path="/payments" element={<PaymentsPage />} />
+            <Route path="/products" element={<ProductsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+          </Route>
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
         <DebugConsole />

@@ -4,14 +4,47 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 
 @theme {
-  --font-sans: system-ui, sans-serif;
+  --font-sans: "Figtree Variable", system-ui, sans-serif;
+
+  /* Neutros levemente quentes no lugar do cinza-azulado padrão. As classes slate-* continuam valendo. */
+  --color-slate-50: #faf9f7;
+  --color-slate-100: #f3f1ed;
+  --color-slate-200: #e8e5df;
+  --color-slate-300: #d5d1c9;
+  --color-slate-400: #a19b91;
+  --color-slate-500: #6d6860;
+  --color-slate-600: #56514a;
+  --color-slate-700: #403c37;
+  --color-slate-800: #2a2825;
+  --color-slate-900: #1b1917;
+
+  --shadow-sm: 0 1px 2px rgb(60 50 35 / .05), 0 1px 6px rgb(60 50 35 / .04);
+
+  --animate-pagina: surgir .15s ease-out;
+  --animate-fundo: surgir .16s ease-out;
+  --animate-drawer: deslizar .2s cubic-bezier(.2, .8, .3, 1);
+  --animate-modal: crescer .16s cubic-bezier(.2, .8, .3, 1);
+  --animate-barra: subir .2s cubic-bezier(.2, .8, .3, 1);
+
+  /* Só opacidade na página: transform quebraria os elementos fixed (barra de envio, painéis) */
+  @keyframes surgir { from { opacity: 0; } }
+  @keyframes deslizar { from { transform: translateX(2.5rem); opacity: 0; } }
+  @keyframes crescer { from { scale: .96; opacity: 0; } }
+  @keyframes subir { from { translate: 0 1rem; opacity: 0; } }
 }
 
 @layer base {
+  :root {
+    --topo: 3.5rem;   /* altura do topo fixo; Layout soma a faixa de simulação */
+  }
   body {
     margin: 0;
     background: var(--color-slate-50);
     color: var(--color-slate-800);
     font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
   }
 }

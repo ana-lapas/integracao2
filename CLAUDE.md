@@ -140,7 +140,11 @@ backend/app/
 
 ### Frontend
 - Frontend **só** chama FastAPI. Nunca `api.eskolare.com` nem `api-v2.contaazul.com`
-- **Estilo**: Tailwind v4 **sem preflight**; classes comuns em `lib/estilos.ts`, componentes em `components/ui.tsx`, filtros em `BarraFiltros.tsx` (sem bordas). Ícones: `lucide-react`.
+- **Estilo**: Tailwind v4 **sem preflight**; tema (fonte Figtree, neutros quentes, animações) em `index.css`, classes comuns em `lib/estilos.ts`, componentes em `components/ui.tsx`. Ícones: `lucide-react`. Animação só em CSS, respeitando "reduzir movimento".
+- **Cor por sistema** (`lib/sistemas.ts` + `<SeloSistema>`): Eskolare azul, Sophia violeta, Conta Azul verde. Sempre ícone + nome. Violeta é só do Sophia.
+- **Badges**: só `<Badge tom>` (tons em `lib/tons.ts`, contraste ≥ 4,5:1). **Números** comparáveis (R$, CPF, datas, códigos): `ui.num`.
+- **Listas**: `<Tabela>` (cabeçalho fixo), `<BarraFiltros>` + `<FaixaKpis>` (os números são os filtros), `<EsqueletoTabela>` no carregamento. Sem "Carregando…" genérico.
+- **Ambiente** (simulação/teste/produção) fica no `<Topo>`, visível em todas as telas.
 - **Botões de sync (padrão obrigatório)**, em `components/BotoesSync.tsx`: `BotaoBaixar` (⬇️ azul, "Sincronizar Eskolare") e `BotaoEnviar` (⬆️ verde, "Enviar para Conta Azul"). Nunca criar outro.
 - **Ações de linha**: `AcoesLinha` (ícones no hover). **Feedback**: toast (`sonner`) em toda ação de sucesso ou erro.
 - React usa `invalidateQueries` (não `st.rerun()`)

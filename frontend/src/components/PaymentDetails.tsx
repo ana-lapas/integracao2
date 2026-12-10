@@ -4,7 +4,7 @@ import { Campo, StatusBadge } from './OrderDetails';
 import { EnvioBadge, Painel } from './ui';
 import { ui } from '../lib/estilos';
 import { fmtBRL, fmtData } from '../lib/orderStatus';
-import { fmtTaxa, paymentStatusCor, paymentStatusLabel } from '../lib/paymentStatus';
+import { fmtTaxa, paymentStatusTom, paymentStatusLabel } from '../lib/paymentStatus';
 
 /** Drawer lateral com o detalhe de um pagamento (mesmo estilo do OrderDetails).
  *  Não há dados de cartão: são descartados no sync (PCI). */
@@ -16,7 +16,7 @@ export function PaymentDetails({ payment: p, onClose }: { payment: EskolarePayme
   return (
     <Painel titulo={<span className="font-mono">{p.code ?? 'Pagamento'}</span>} rotulo={`Pagamento ${p.code ?? p.eskolare_uid}`} onClose={onClose}>
         <div className="mb-4 flex items-center gap-2 text-[13px]">
-          <StatusBadge status={p.status} label={paymentStatusLabel(p.status)} cor={paymentStatusCor(p.status)} />
+          <StatusBadge status={p.status} label={paymentStatusLabel(p.status)} tom={paymentStatusTom(p.status)} />
           {p.charge_status && <span className="text-slate-500">cobrança: {p.charge_status}</span>}
         </div>
 

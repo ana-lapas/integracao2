@@ -9,9 +9,16 @@ import { fmtBRL, fmtData, toNumber } from '../lib/orderStatus';
 import { fmtParcelas } from '../lib/paymentStatus';
 import { CONTA_AZUL_STATUS_KEY, useContaAzulStatus, useDestinoEnvio } from '../hooks/useContaAzulStatus';
 import { useSyncStreamMutation } from '../hooks/useSyncStreamMutation';
+import { useFecharPainel } from '../lib/painel';
 import { BotaoEnviar } from './BotoesSync';
+import { EsqueletoBloco } from './Esqueleto';
 import { Botao, Chip, EnvioBadge, Painel, Progresso } from './ui';
 import type { EscolhaPagamentos } from '../types';
+
+/** Componente próprio: precisa estar dentro do <Painel> para fechar com a animação. */
+function BotaoFechar({ disabled }: { disabled: boolean }) {
+  return <Botao tom="discreto" onClick={useFecharPainel()} disabled={disabled}>Fechar</Botao>;
+}
 
 type Decisao = 'criar' | 'nao_criar';
 const INVALIDATE = [CONTA_AZUL_STATUS_KEY, 'payments', 'orders', 'customers'];
@@ -72,7 +79,7 @@ export function EscolherPagamentos({ orderUid, onClose }: { orderUid?: string; o
       <p className={ui.texto}>
         Estes pedidos têm mais de um pagamento autorizado. Escolha quais viram entrada no Conta Azul. O que não for marcado continua esperando.
       </p>
-      {lista.isLoading && <p>Carregando…</p>}
+      {lista.isLoading && <EsqueletoBloco rotulo="Buscando pedidos com mais de um pagamento…" linhas={6} />}
       {lista.isError && <p className={ui.erro}>{mensagemErro(lista.error)}</p>}
       {lista.data && pedidos.length === 0 && <p className="text-sm text-slate-500">Nenhum pedido esperando escolha.</p>}
 
@@ -95,9 +102,9 @@ export function EscolherPagamentos({ orderUid, onClose }: { orderUid?: string; o
             </div>
             {p.pagamentos.map(x => (
               <div key={x.uid} className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2.5 shadow-sm">
-                <div className="text-sm">
+                <div className="text-sm tabular-nums">
                   <span className="font-medium">{fmtBRL(x.amount)}</span> · {x.forma ?? '—'} · {fmtParcelas(x.installments, x.installment_amount)}
-                  <div className="text-xs text-slate-500"><span className="font-mono">{x.code}</span> · pago em {fmtData(x.date_paid)}</div>
+                  <div className="text-xs text-slate-500">{x.code} · pago em {fmtData(x.date_paid)}</div>
                   {x.mensagem_erro && <div className="text-xs text-red-700">{x.mensagem_erro}</div>}
                 </div>
                 {x.status_envio === 'ENVIADO' ? <EnvioBadge status="ENVIADO" /> : (
@@ -114,9 +121,9 @@ export function EscolherPagamentos({ orderUid, onClose }: { orderUid?: string; o
       })}
 
       <div className="sticky -bottom-6 -mx-6 -mb-6 bg-white px-6 py-4 shadow-[0_-4px_12px_rgba(0,0,0,.06)]">
-        {envio.mutation.isPending && <Progresso progress={envio.progress} rotulo="Criando entradas" />}
+        {envio.mutation.isPending && <Progresso progress={envio.progress} rotulo={dryRun ? 'Simulando o envio…' : 'Criando entradas no Conta Azul…'} />}
         <div className="flex items-center justify-end gap-2">
-          <Botao tom="discreto" onClick={onClose} disabled={aplicar.isPending}>Fechar</Botao>
+          <BotaoFechar disabled={aplicar.isPending} />
           <BotaoEnviar dryRun={dryRun} pendente={aplicar.isPending} disabled={!criar.length && !naoCriar.length} onClick={confirmar}>
             {criar.length || !naoCriar.length ? 'Enviar para Conta Azul' : 'Salvar escolha'}
           </BotaoEnviar>

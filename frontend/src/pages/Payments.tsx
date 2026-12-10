@@ -6,19 +6,20 @@ import { AcoesLinha } from '../components/AcoesLinha';
 import { BarraFiltros, CampoBusca, CampoFiltro, Periodo } from '../components/BarraFiltros';
 import { SyncEskolare } from '../components/BotoesSync';
 import { BulkActionBar } from '../components/BulkActionBar';
+import { EsqueletoTabela } from '../components/Esqueleto';
+import { FaixaKpis } from '../components/FaixaKpis';
 import { IdentidadeModal } from '../components/IdentidadeModal';
 import { StatusBadge } from '../components/OrderDetails';
 import { PaymentDetails } from '../components/PaymentDetails';
-import { Cabecalho, CardResumo, Chip, EnvioBadge, Paginacao } from '../components/ui';
+import { Cabecalho, Chip, EnvioBadge, Paginacao, Tabela } from '../components/ui';
 import { useEnvioContaAzul } from '../hooks/useEnvioContaAzul';
 import { useSyncPagamentos } from '../hooks/useSyncEskolare';
 import { mensagemErro } from '../lib/apiError';
 import { acoesDoPagamento } from '../lib/envioStatus';
 import { ui } from '../lib/estilos';
-import { fmtBRL, fmtData } from '../lib/orderStatus';
-import {
-  PAYMENT_STATUS, PAYMENT_STATUS_CARDS, fmtParcelas, paymentStatusCor, paymentStatusLabel,
-} from '../lib/paymentStatus';
+import { kpis } from '../lib/kpis';
+import { fmtBRL, fmtData, fmtDataCurta } from '../lib/orderStatus';
+import { PAYMENT_STATUS, fmtParcelas, paymentStatusLabel, paymentStatusTom } from '../lib/paymentStatus';
 import type { EskolarePayment, PaymentsPage as PaymentsResponse } from '../types';
 
 const PAGE_SIZE = 50;
@@ -72,38 +73,26 @@ export function PaymentsPage() {
     <div className={ui.pagina}>
       <Cabecalho icone={CreditCard} titulo="Pagamentos"
         descricao="Pagamentos baixados da Eskolare. Revise a identidade, ignore o que não deve ir e envie os escolhidos ao Conta Azul.">
-        <SyncEskolare mutation={sync.mutation} progress={sync.progress} ultima={fmtData(resumo?.ultima_sync ?? null)}
+        <SyncEskolare oQue="pagamentos" mutation={sync.mutation} progress={sync.progress} ultima={resumo?.ultima_sync ? fmtDataCurta(resumo.ultima_sync) : undefined}
           resumo={d => `${d.total} pagamentos processados, ${d.inseridos} gravados, ${d.erros} erros.`} />
       </Cabecalho>
 
-      {/* Cards: visão geral (não depende dos filtros) */}
-      <div className="mb-5 flex flex-wrap gap-3">
-        <CardResumo titulo="Total" valor={resumo?.total ?? '—'} />
-        {PAYMENT_STATUS_CARDS.map(({ status, titulo }) => (
-          <CardResumo key={status} titulo={titulo} valor={resumo?.por_status[status] ?? 0} cor={paymentStatusCor(status)} />
-        ))}
-      </div>
-
-      <BarraFiltros total={total} ativo={JSON.stringify(filtros) !== JSON.stringify(FILTROS_VAZIOS)} onLimpar={() => mudar(FILTROS_VAZIOS)}
-        chips={<>
-          {Object.keys(PAYMENT_STATUS).map(s => (
-            <Chip key={s} ativo={filtros.status.includes(s)} onClick={() => alternarStatus(s)}>{paymentStatusLabel(s)}</Chip>
-          ))}
-          <Chip ativo={filtros.ignorados} onClick={() => mudar({ ignorados: !filtros.ignorados })}>Mostrar ignorados</Chip>
-        </>}>
-        <CampoBusca valor={filtros.search} placeholder="Código, tipo ou pedido" onChange={search => mudar({ search })} />
-        <CampoFiltro label="Nº do pedido" className="w-44" value={filtros.orderNumber} placeholder="968638755991-01" maxLength={100}
+      <BarraFiltros total={payments.data?.total} ativo={JSON.stringify(filtros) !== JSON.stringify(FILTROS_VAZIOS)} onLimpar={() => mudar(FILTROS_VAZIOS)}
+        kpis={<FaixaKpis total={resumo?.total} ativos={filtros.status} onAlternar={alternarStatus} onTotal={() => mudar({ status: [] })}
+          itens={kpis(PAYMENT_STATUS, resumo?.por_status, filtros.status)} />}>
+        <CampoBusca valor={filtros.search} placeholder="código, tipo ou pedido" onChange={search => mudar({ search })} />
+        <CampoFiltro label="Pedido" className="w-52" value={filtros.orderNumber} placeholder="968638755991-01" maxLength={100}
           onChange={e => mudar({ orderNumber: e.target.value })} />
         <Periodo label="Pago em" de={filtros.dateFrom} ate={filtros.dateTo} onChange={mudar} />
+        <Chip ativo={filtros.ignorados} onClick={() => mudar({ ignorados: !filtros.ignorados })}>Mostrar ignorados</Chip>
       </BarraFiltros>
 
-      {payments.isLoading && <p>Carregando…</p>}
+      {payments.isLoading && <EsqueletoTabela colunas={9} rotulo="Carregando pagamentos…" />}
       {payments.isError && <p className={ui.erro}>{mensagemErro(payments.error)}</p>}
 
       {payments.data && (
         <>
-          <div className={ui.tabelaBox}>
-            <table className={ui.tabela}>
+          <Tabela atualizando={payments.isPlaceholderData}>
               <thead>
                 <tr>
                   <th className={ui.th}>
@@ -119,20 +108,20 @@ export function PaymentsPage() {
               </thead>
               <tbody>
                 {linhas.map(({ p, id, acoes }) => (
-                  <tr key={id} onClick={() => setAberto(p)} className={`${ui.linha} cursor-pointer ${envio.marcados.has(id) ? 'bg-blue-50' : ''}`}>
+                  <tr key={id} onClick={() => setAberto(p)} className={`${ui.linha} cursor-pointer ${envio.marcados.has(id) ? ui.linhaMarcada : ''}`}>
                     <td className={ui.td} onClick={e => e.stopPropagation()} title={acoes.motivo ?? undefined}>
                       <input type="checkbox" aria-label={`Selecionar ${p.code ?? id}`} checked={envio.marcados.has(id)}
                         disabled={!acoes.enviar || envio.ocupado} onChange={e => acoes.enviar && envio.marcar([acoes.enviar], e.target.checked)} />
                     </td>
-                    <td className={`${ui.td} font-mono whitespace-nowrap`}>{p.code ?? '—'}</td>
-                    <td className={ui.td}>{p.customer_name ?? '—'}</td>
+                    <td className={`${ui.td} ${ui.num}`}>{p.code ?? '—'}</td>
+                    <td className={`${ui.td} min-w-28`}>{p.customer_name ?? '—'}</td>
                     <td className={ui.td}>{p.label || 'Pagamento'}</td>
-                    <td className={`${ui.td} whitespace-nowrap`}>{p.order_number ?? '—'}</td>
-                    <td className={ui.td}><StatusBadge status={p.status} label={paymentStatusLabel(p.status)} cor={paymentStatusCor(p.status)} /></td>
+                    <td className={`${ui.td} ${ui.num}`}>{p.order_number ?? '—'}</td>
+                    <td className={ui.td}><StatusBadge status={p.status} label={paymentStatusLabel(p.status)} tom={paymentStatusTom(p.status)} /></td>
                     <td className={ui.td}>{p.payment_method?.name ?? '—'}</td>
-                    <td className={`${ui.td} whitespace-nowrap`}>{fmtParcelas(p.installments, p.installment_amount)}</td>
-                    <td className={`${ui.td} text-right whitespace-nowrap`}>{fmtBRL(p.amount)}</td>
-                    <td className={`${ui.td} whitespace-nowrap`}>{fmtData(p.date_paid)}</td>
+                    <td className={`${ui.td} ${ui.num}`}>{fmtParcelas(p.installments, p.installment_amount)}</td>
+                    <td className={`${ui.td} ${ui.num} text-right`}>{fmtBRL(p.amount)}</td>
+                    <td className={`${ui.td} ${ui.num}`} title={fmtData(p.date_paid)}>{fmtDataCurta(p.date_paid)}</td>
                     <td className={ui.td}><EnvioBadge status={p.status_envio} title={p.mensagem_erro ?? undefined} /></td>
                     <td className={ui.td}>
                       <AcoesLinha onDetalhes={() => setAberto(p)} onEditar={() => setEditando(id)} envio={{
@@ -146,12 +135,11 @@ export function PaymentsPage() {
                 ))}
                 {linhas.length === 0 && (
                   <tr><td className={ui.td} colSpan={12}>
-                    {resumo?.total ? 'Nenhum pagamento com esses filtros.' : 'Nenhum pagamento. Clique em “Sincronizar Eskolare”.'}
+                    {resumo?.total ? 'Nenhum pagamento com esses filtros. Use “Limpar filtros” para ver todos.' : 'Ainda não há pagamentos. Clique em “Sincronizar Eskolare” para trazê-los.'}
                   </td></tr>
                 )}
               </tbody>
-            </table>
-          </div>
+          </Tabela>
           <Paginacao offset={offset} total={total} tamanho={PAGE_SIZE} onChange={setOffset} />
         </>
       )}

@@ -7,8 +7,10 @@ import { mensagemErro } from '../lib/apiError';
 import { ui } from '../lib/estilos';
 import { MOTIVOS, ORIGEM_LABEL, SITUACOES, idRegistro, membros, unicos } from '../lib/identidade';
 import { fmtCPF, fmtData } from '../lib/orderStatus';
+import { useFecharPainel } from '../lib/painel';
 import { IDENTIDADES_KEY, useConfirmarIdentidades, useDesfazerIdentidade } from '../hooks/useIdentidades';
-import { Badge, Botao, Painel } from './ui';
+import { EsqueletoBloco } from './Esqueleto';
+import { Badge, Botao, Painel, SeloSistema } from './ui';
 import type { ContatoContaAzul, EscolhaContato, NomePadrao, Pessoa, RegistroPessoa } from '../types';
 
 export interface AlvoIdentidade { origem: 'payments' | 'orders' | 'customers'; uid: string; }
@@ -35,11 +37,11 @@ function Bloco({ titulo, ajuda, children }: { titulo: string; ajuda?: ReactNode;
 }
 
 const opcao = (ativa: boolean, alerta = false) =>
-  `flex cursor-pointer items-start gap-3 rounded-xl px-3 py-2.5 text-sm ${alerta ? 'bg-red-50' : ativa ? 'bg-blue-50' : 'bg-slate-50 hover:bg-slate-100'}`;
+  `flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors duration-150 ${alerta ? 'bg-red-50' : ativa ? 'bg-blue-50' : 'bg-slate-50 hover:bg-slate-100'}`;
 
 function Dados({ cpf, emails, extra, alerta }: { cpf: string; emails: string[]; extra?: string; alerta?: boolean }) {
   return (
-    <span className="block text-xs text-slate-500">
+    <span className="block text-xs text-slate-500 tabular-nums">
       <span className={alerta ? 'font-semibold text-red-700' : ''}>CPF {cpf}</span>
       {emails.length > 0 && <> · {emails.join(', ')}</>}{extra && <> · {extra}</>}
     </span>
@@ -53,9 +55,9 @@ function Registro({ r, base, marcado, onToggle }: { r: RegistroPessoa; base: boo
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-1.5">
           <strong className="font-medium">{r.nomes.join(' / ') || '(sem nome)'}</strong>
-          <Badge classe={r.origem === 'sophia' ? 'bg-violet-100 text-violet-700' : 'bg-sky-100 text-sky-700'}>{ORIGEM_LABEL[r.origem]}</Badge>
-          {r.motivos.map(m => <Badge key={m} classe="bg-slate-200 text-slate-600">{MOTIVOS[m]}</Badge>)}
-          {r.cpf_diferente && <Badge classe="bg-red-100 text-red-700">CPF diferente</Badge>}
+          <SeloSistema sistema={r.origem} />
+          {r.motivos.map(m => <Badge key={m} tom="cinza" ponto={false}>{MOTIVOS[m]}</Badge>)}
+          {r.cpf_diferente && <Badge tom="vermelho">CPF diferente</Badge>}
         </span>
         <Dados cpf={r.cpfs.map(fmtCPF).join(' / ') || 'não informado'} emails={r.emails} alerta={r.cpf_diferente}
           extra={r.alunos.length ? `responsável por ${r.alunos.join(', ')}` : undefined} />
@@ -95,7 +97,7 @@ function Contato({ registros, cpf, escolha, onChange }: { registros: RegistroPes
   return (
     <Bloco titulo="Contato no Conta Azul" ajuda="Contatos existentes recebem só o que falta (e-mails novos e CPF vazio). Nada é apagado.">
       {erro && <p className={ui.erro}>{mensagemErro(erro)}</p>}
-      {sugeridos.isFetching && <span className="text-xs text-slate-500">Procurando contatos parecidos…</span>}
+      {sugeridos.isFetching && <span className="text-xs text-slate-500">Procurando contatos parecidos no Conta Azul…</span>}
       <label className={opcao(escolha.modo === 'auto')}>
         <input type="radio" name="contato" className="mt-1" checked={escolha.modo === 'auto'} onChange={() => onChange({ modo: 'auto', id: null, nome: null })} />
         <span>Decidir no envio
@@ -109,9 +111,9 @@ function Contato({ registros, cpf, escolha, onChange }: { registros: RegistroPes
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-1.5">
               <span>Usar <strong className="font-medium">{c.nome}</strong></span>
-              {c.motivos?.map(m => <Badge key={m} classe="bg-slate-200 text-slate-600">{MOTIVOS[m]}</Badge>)}
-              {difere(c) && <Badge classe="bg-red-100 text-red-700">CPF diferente</Badge>}
-              {!c.ativo && <Badge classe="bg-amber-100 text-amber-800">Inativo</Badge>}
+              {c.motivos?.map(m => <Badge key={m} tom="cinza" ponto={false}>{MOTIVOS[m]}</Badge>)}
+              {difere(c) && <Badge tom="vermelho">CPF diferente</Badge>}
+              {!c.ativo && <Badge tom="ambar">Inativo</Badge>}
             </span>
             <Dados cpf={c.cpf ? fmtCPF(c.cpf) : 'não informado'} emails={c.emails} alerta={difere(c)} />
           </span>
@@ -130,7 +132,8 @@ function Contato({ registros, cpf, escolha, onChange }: { registros: RegistroPes
   );
 }
 
-function Formulario({ p, onClose }: { p: PessoaAberta; onClose: () => void }) {
+function Formulario({ p }: { p: PessoaAberta }) {
+  const fechar = useFecharPainel();
   const confirmar = useConfirmarIdentidades();
   const desfazer = useDesfazerIdentidade();
   const [marcados, setMarcados] = useState(() => new Set(p.registros.filter(r => r.marcado).map(idRegistro)));
@@ -158,17 +161,17 @@ function Formulario({ p, onClose }: { p: PessoaAberta; onClose: () => void }) {
   const ocupado = confirmar.isPending || desfazer.isPending;
 
   const salvar = () => nome && confirmar.mutate(
-    [{ id: p.identidade?.id ?? null, membros: membros(sel), nome, cpf, cpf_confirmado: conflito && !!cpf, contato }], { onSuccess: onClose });
+    [{ id: p.identidade?.id ?? null, membros: membros(sel), nome, cpf, cpf_confirmado: conflito && !!cpf, contato }], { onSuccess: fechar });
   const handleDesfazer = () => {
     if (p.identidade && window.confirm('Desfazer esta identidade? Os pedidos pendentes voltam a esperar confirmação. O que já está no Conta Azul não muda.')) {
-      desfazer.mutate(p.identidade.id, { onSuccess: onClose });
+      desfazer.mutate(p.identidade.id, { onSuccess: fechar });
     }
   };
 
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-        <Badge classe={SITUACOES[p.situacao].classe}>{SITUACOES[p.situacao].label}</Badge>
+        <Badge tom={SITUACOES[p.situacao].tom}>{SITUACOES[p.situacao].label}</Badge>
         {p.identidade ? `por ${p.identidade.confirmado_por ?? '—'} em ${fmtData(p.identidade.atualizado_em)}` : SITUACOES[p.situacao].dica}
       </div>
 
@@ -208,7 +211,7 @@ function Formulario({ p, onClose }: { p: PessoaAberta; onClose: () => void }) {
 
       <div className="sticky -bottom-6 -mx-6 -mb-6 flex justify-end gap-2 bg-white px-6 py-4 shadow-[0_-4px_12px_rgba(0,0,0,.06)]">
         {p.identidade && <Botao className="mr-auto" disabled={ocupado} onClick={handleDesfazer}>Desfazer</Botao>}
-        <Botao tom="discreto" onClick={onClose}>Cancelar</Botao>
+        <Botao tom="discreto" onClick={fechar}>Cancelar</Botao>
         <Botao tom="azul" disabled={!nome || (conflito && !cpf) || ocupado} onClick={salvar}>
           {confirmar.isPending ? 'Salvando…' : p.identidade ? 'Salvar alterações' : 'Confirmar identidade'}
         </Botao>
@@ -226,9 +229,9 @@ export function IdentidadeModal({ alvo, onClose }: { alvo: AlvoIdentidade; onClo
   });
   return (
     <Painel titulo="Revisar identidade" rotulo="Revisar identidade" onClose={onClose}>
-      {pessoa.isLoading && <p>Carregando…</p>}
+      {pessoa.isLoading && <EsqueletoBloco rotulo="Comparando cadastros da Eskolare e do Sophia…" linhas={8} />}
       {pessoa.isError && <p className={ui.erro}>{mensagemErro(pessoa.error)}</p>}
-      {pessoa.data && <Formulario p={pessoa.data} onClose={onClose} />}
+      {pessoa.data && <Formulario p={pessoa.data} />}
     </Painel>
   );
 }

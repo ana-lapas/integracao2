@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Check, Users, X } from 'lucide-react';
 import { api } from '../lib/api';
@@ -6,22 +7,26 @@ import { AcoesLinha } from '../components/AcoesLinha';
 import { BarraFiltros, CampoBusca } from '../components/BarraFiltros';
 import { SyncEskolare } from '../components/BotoesSync';
 import { IdentidadeModal } from '../components/IdentidadeModal';
-import { Badge, Cabecalho, CardResumo, Chip, Paginacao } from '../components/ui';
+import { EsqueletoTabela } from '../components/Esqueleto';
+import { FaixaKpis } from '../components/FaixaKpis';
+import { Badge, Cabecalho, Paginacao, SeloSistema, Tabela } from '../components/ui';
 import { useSyncClientes } from '../hooks/useSyncEskolare';
 import { mensagemErro } from '../lib/apiError';
 import { ui } from '../lib/estilos';
-import { fmtCPF, fmtData } from '../lib/orderStatus';
+import { fmtCPF, fmtData, fmtDataCurta } from '../lib/orderStatus';
+import { SISTEMAS, SISTEMAS_DA_ORIGEM } from '../lib/sistemas';
+import type { Tom } from '../lib/tons';
 import type { CustomersPage as CustomersResponse, EskolareCustomer, OrigemCliente } from '../types';
 
 const PAGE_SIZE = 50;
 
-/** Onde o responsável já está cadastrado (além da Eskolare, de onde todos vêm). */
-const ORIGENS: Record<OrigemCliente, { label: string; classe: string }> = {
-  sophia_conta_azul: { label: 'Sophia + Conta Azul', classe: 'bg-emerald-100 text-emerald-700' },
-  sophia:            { label: 'Sophia',              classe: 'bg-blue-100 text-blue-700' },
-  conta_azul:        { label: 'Conta Azul',          classe: 'bg-violet-100 text-violet-700' },
-  eskolare:          { label: 'Só Eskolare',         classe: 'bg-slate-100 text-slate-600' },
-};
+/** Um card por origem: a API filtra uma de cada vez. */
+const ORIGENS: { valor: OrigemCliente; label: string; tom: Tom; dica: string }[] = [
+  { valor: 'sophia_conta_azul', label: 'Sophia + Conta Azul', tom: 'verde', dica: 'Já cadastrados nos dois sistemas' },
+  { valor: 'sophia', label: 'Só Sophia', tom: SISTEMAS.sophia.tom, dica: 'No Sophia, mas não no Conta Azul' },
+  { valor: 'conta_azul', label: 'Só Conta Azul', tom: SISTEMAS.conta_azul.tom, dica: 'No Conta Azul, mas não no Sophia' },
+  { valor: 'eskolare', label: 'Só na Eskolare', tom: SISTEMAS.eskolare.tom, dica: 'Não encontrados no Sophia nem no Conta Azul' },
+];
 
 function Presenca({ ok, sistema, dica }: { ok: boolean; sistema: string; dica: string }) {
   return (
@@ -33,12 +38,12 @@ function Presenca({ ok, sistema, dica }: { ok: boolean; sistema: string; dica: s
 }
 
 function Vinculo({ c }: { c: EskolareCustomer['contato_ca'] }) {
-  if (!c) return <Badge classe="bg-slate-100 text-slate-600" title="Confirme a identidade para liberar o envio">Pendente</Badge>;
+  if (!c) return <Badge tom="cinza" title="Confirme a identidade para liberar o envio">Pendente</Badge>;
   return (
     <>
       {c.vinculado
-        ? <Badge classe="bg-emerald-100 text-emerald-700" title="Contato do Conta Azul definido">Vinculado</Badge>
-        : <Badge classe="bg-blue-100 text-blue-700" title="Identidade confirmada. O contato será achado ou criado no primeiro envio">Confirmado</Badge>}
+        ? <Badge tom="verde" title="Contato do Conta Azul definido">Vinculado</Badge>
+        : <Badge tom="azul" title="Identidade confirmada. O contato será achado ou criado no primeiro envio">Confirmado</Badge>}
       {c.nome && <div className="mt-1 text-xs text-slate-500">{c.nome}</div>}
     </>
   );
@@ -66,38 +71,36 @@ export function CustomersPage() {
 
   const total = customers.data?.total ?? 0;
   const resumo = customers.data?.resumo;
-  const contar = (...os: OrigemCliente[]) => (resumo ? os.reduce((n, o) => n + (resumo.por_origem[o] ?? 0), 0) : '—');
+  const filtrar = (o: OrigemCliente | '') => { setOrigem(o); setOffset(0); };
 
   return (
     <div className={ui.pagina}>
       <Cabecalho icone={Users} titulo="Clientes"
         descricao="Responsáveis vindos da Eskolare. Confira se já existem no Sophia e no Conta Azul e confirme a identidade de cada um.">
-        <SyncEskolare mutation={sync.mutation} progress={sync.progress}
+        <SyncEskolare oQue="clientes" mutation={sync.mutation} progress={sync.progress}
           resumo={d => `${d.total} clientes processados, ${d.inseridos} gravados, ${d.erros} erros.`} />
       </Cabecalho>
 
-      <div className="mb-5 flex flex-wrap gap-3">
-        <CardResumo titulo="Total" valor={resumo?.total ?? '—'} />
-        <CardResumo titulo="No Sophia" valor={contar('sophia', 'sophia_conta_azul')} cor="#2563eb" />
-        <CardResumo titulo="No Conta Azul" valor={contar('conta_azul', 'sophia_conta_azul')} cor="#059669" />
-        <CardResumo titulo="Só na Eskolare" valor={contar('eskolare')} cor="#94a3b8" />
-        <CardResumo titulo="Identidades confirmadas" valor={resumo?.confirmados ?? '—'} cor="#059669" />
-      </div>
-
-      <BarraFiltros total={total} ativo={!!search || !!origem} onLimpar={() => { setSearch(''); setOrigem(''); setOffset(0); }}
-        chips={(Object.keys(ORIGENS) as OrigemCliente[]).map(o => (
-          <Chip key={o} ativo={origem === o} onClick={() => { setOrigem(origem === o ? '' : o); setOffset(0); }}>{ORIGENS[o].label}</Chip>
-        ))}>
-        <CampoBusca valor={search} placeholder="Nome ou e-mail" onChange={v => { setSearch(v); setOffset(0); }} />
+      <BarraFiltros total={customers.data?.total} ativo={!!search || !!origem} onLimpar={() => { setSearch(''); setOrigem(''); setOffset(0); }}
+        kpis={(
+          <FaixaKpis total={resumo?.total} ativos={origem ? [origem] : []} onTotal={() => filtrar('')} onAlternar={o => filtrar(origem === o ? '' : o)}
+            itens={resumo ? ORIGENS.map(o => ({ ...o, n: resumo.por_origem[o.valor] ?? 0 })).filter(o => o.n || origem === o.valor) : []}>
+            {resumo && (
+              <Link to="/identities" className={`${ui.link} px-3 text-[13px] tabular-nums`}>
+                {resumo.confirmados} de {resumo.total} identidades confirmadas →
+              </Link>
+            )}
+          </FaixaKpis>
+        )}>
+        <CampoBusca valor={search} placeholder="nome ou e-mail" onChange={v => { setSearch(v); setOffset(0); }} />
       </BarraFiltros>
 
-      {customers.isLoading && <p>Carregando…</p>}
+      {customers.isLoading && <EsqueletoTabela colunas={7} rotulo="Conferindo clientes no Sophia e no Conta Azul…" />}
       {customers.isError && <p className={ui.erro}>{mensagemErro(customers.error)}</p>}
 
       {customers.data && (
         <>
-          <div className={ui.tabelaBox}>
-            <table className={ui.tabela}>
+          <Tabela atualizando={customers.isPlaceholderData}>
               <thead>
                 <tr>
                   <th className={ui.th}>Nome</th><th className={ui.th}>E-mail</th><th className={ui.th}>CPF</th>
@@ -108,29 +111,28 @@ export function CustomersPage() {
               <tbody>
                 {customers.data.items.map(c => (
                   <tr key={c.eskolare_uid} className={ui.linha}>
-                    <td className={ui.td}>
+                    <td className={`${ui.td} min-w-28`}>
                       {c.full_name || (c.nome_pedido
                         ? <span title="Sem nome no cadastro: este é o nome usado nos pedidos">{c.nome_pedido} <span className="text-xs text-slate-400">(do pedido)</span></span>
                         : '—')}
                     </td>
                     <td className={ui.td}>{c.email ?? '—'}</td>
-                    <td className={`${ui.td} whitespace-nowrap`}>{fmtCPF(c.tax_document)}</td>
+                    <td className={`${ui.td} ${ui.num}`}>{fmtCPF(c.tax_document)}</td>
                     <td className={ui.td}><Presenca ok={!!c.sophia} sistema="Sophia" dica={dicaSophia(c.sophia)} /></td>
                     <td className={ui.td}><Presenca ok={!!c.conta_azul} sistema="Conta Azul" dica={c.conta_azul?.nome ?? 'Não encontrado pelo nome'} /></td>
-                    <td className={ui.td}><Badge classe={ORIGENS[c.origem].classe}>{ORIGENS[c.origem].label}</Badge></td>
+                    <td className={ui.td}><span className="inline-flex flex-wrap gap-1">{SISTEMAS_DA_ORIGEM[c.origem].map(x => <SeloSistema key={x} sistema={x} />)}</span></td>
                     <td className={ui.td}><Vinculo c={c.contato_ca} /></td>
-                    <td className={`${ui.td} whitespace-nowrap`}>{fmtData(c.sincronizado_em)}</td>
+                    <td className={`${ui.td} ${ui.num}`} title={fmtData(c.sincronizado_em)}>{fmtDataCurta(c.sincronizado_em)}</td>
                     <td className={ui.td}><AcoesLinha onEditar={() => setEditando(c.eskolare_uid)} /></td>
                   </tr>
                 ))}
                 {customers.data.items.length === 0 && (
                   <tr><td className={ui.td} colSpan={9}>
-                    {resumo?.total ? 'Nenhum cliente com esses filtros.' : 'Nenhum cliente. Clique em “Sincronizar Eskolare”.'}
+                    {resumo?.total ? 'Nenhum cliente com esses filtros. Use “Limpar filtros” para ver todos.' : 'Ainda não há clientes. Clique em “Sincronizar Eskolare” para trazê-los.'}
                   </td></tr>
                 )}
               </tbody>
-            </table>
-          </div>
+          </Tabela>
           <p className="mt-3 mb-0 text-xs text-slate-500">
             <strong>Sophia</strong> e <strong>Conta Azul</strong> mostram onde o responsável já está cadastrado (no Conta Azul, pela conta de produção).{' '}
             <strong>Status de Vínculo</strong> mostra o contato que o envio vai usar na conta conectada agora.

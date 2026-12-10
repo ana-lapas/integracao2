@@ -5,7 +5,9 @@ import { api } from '../lib/api';
 import { AcoesLinha } from '../components/AcoesLinha';
 import { BarraFiltros, CampoBusca } from '../components/BarraFiltros';
 import { IdentidadeModal } from '../components/IdentidadeModal';
-import { Badge, Botao, Cabecalho, CardResumo, Chip, Paginacao } from '../components/ui';
+import { EsqueletoTabela } from '../components/Esqueleto';
+import { FaixaKpis } from '../components/FaixaKpis';
+import { Badge, Botao, Cabecalho, Chip, Paginacao, SeloSistema, Tabela } from '../components/ui';
 import { IDENTIDADES_KEY, useConfirmarIdentidades, useNomePadrao } from '../hooks/useIdentidades';
 import { mensagemErro } from '../lib/apiError';
 import { plural } from '../lib/envioResultado';
@@ -17,10 +19,6 @@ import type { IdentidadesPage as IdentidadesResponse, NomePadrao, Pessoa, Situac
 const PAGE_SIZE = 50;
 const MAX_LOTE = 300;
 type Filtro = SituacaoIdentidade | 'pendente' | '';
-const CHIPS: { valor: Filtro; label: string }[] = [
-  { valor: 'pendente', label: 'Pendentes' },
-  ...(Object.keys(SITUACOES) as SituacaoIdentidade[]).map(s => ({ valor: s, label: SITUACOES[s].label })),
-];
 
 /** "Selecionar todos" pega só os casos sem nada a analisar. Os demais, um a um. */
 const semDuvida = (p: Pessoa) => podeIrNoLote(p) && p.situacao !== 'analisar';
@@ -68,7 +66,7 @@ export function IdentitiesPage() {
     <div className={ui.pagina}>
       <Cabecalho icone={Fingerprint} titulo="Identidades"
         descricao="Confirme quais cadastros da Eskolare e do Sophia são a mesma pessoa, para ela virar um só contato no Conta Azul. Pedidos sem identidade confirmada não são enviados.">
-        <div role="group" aria-label="Nome padrão" className="flex items-center gap-2 text-sm text-slate-500">
+        <div role="group" aria-label="Nome padrão" className="flex shrink-0 items-center gap-2 text-[13px] text-slate-500">
           Nome padrão:
           {(Object.keys(ORIGEM_LABEL) as NomePadrao[]).map(o => (
             <Chip key={o} ativo={padrao === o} onClick={() => { if (padrao !== o) { nomePadrao.mutate(o); setMarcados(new Map()); } }}>{ORIGEM_LABEL[o]}</Chip>
@@ -76,32 +74,24 @@ export function IdentitiesPage() {
         </div>
       </Cabecalho>
 
-      <div className="mb-5 flex flex-wrap gap-3">
-        <CardResumo titulo="Pessoas" valor={lista.data?.resumo.total ?? '—'} />
-        <CardResumo titulo="Confirmadas" valor={por ? por.confirmada ?? 0 : '—'} cor="#059669" />
-        <CardResumo titulo="CPF igual" valor={por ? por.cpf_igual ?? 0 : '—'} cor="#2563eb" />
-        <CardResumo titulo="Sem semelhantes" valor={por ? por.sem_semelhantes ?? 0 : '—'} cor="#94a3b8" />
-        <CardResumo titulo="Analisar" valor={por ? por.analisar ?? 0 : '—'} cor="#d97706" />
-        <CardResumo titulo="CPF diferente" valor={por ? por.cpf_diferente ?? 0 : '—'} cor="#dc2626" />
-      </div>
-
-      <BarraFiltros total={total} ativo={!!search || situacao !== 'pendente' || !soComPedidos}
+      <BarraFiltros total={lista.data?.total} ativo={!!search || situacao !== 'pendente' || !soComPedidos}
         onLimpar={() => { setSearch(''); setSituacao('pendente'); setSoComPedidos(true); reiniciar(); }}
-        chips={<>
-          {CHIPS.map(c => <Chip key={c.valor} ativo={situacao === c.valor} onClick={() => { setSituacao(situacao === c.valor ? '' : c.valor); reiniciar(); }}>{c.label}</Chip>)}
-          <span className="mx-1 text-slate-300">|</span>
-          <Chip ativo={soComPedidos} onClick={() => { setSoComPedidos(!soComPedidos); reiniciar(); }}>Só com pedidos a enviar</Chip>
-        </>}>
-        <CampoBusca valor={search} placeholder="Nome, e-mail, CPF ou aluno" onChange={v => { setSearch(v); reiniciar(); }} />
+        kpis={<FaixaKpis rotuloTotal="Pessoas" total={lista.data?.resumo.total} ativos={situacao ? [situacao] : []}
+          onTotal={() => { setSituacao(''); reiniciar(); }} onAlternar={v => { setSituacao(situacao === v ? '' : v); reiniciar(); }}
+          itens={por ? [
+            { valor: 'pendente', label: 'Pendentes', n: (lista.data?.resumo.total ?? 0) - (por.confirmada ?? 0), tom: 'cinza', dica: 'Ainda sem confirmação: os pedidos não são enviados' },
+            ...(Object.keys(SITUACOES) as SituacaoIdentidade[]).map(v => ({ ...SITUACOES[v], valor: v, n: por[v] ?? 0 })),
+          ] : []} />}>
+        <CampoBusca valor={search} placeholder="nome, e-mail, CPF ou aluno" onChange={v => { setSearch(v); reiniciar(); }} />
+        <Chip ativo={soComPedidos} onClick={() => { setSoComPedidos(!soComPedidos); reiniciar(); }}>Só com pedidos a enviar</Chip>
       </BarraFiltros>
 
-      {lista.isLoading && <p>Carregando…</p>}
+      {lista.isLoading && <EsqueletoTabela colunas={6} rotulo="Comparando cadastros da Eskolare e do Sophia…" />}
       {lista.isError && <p className={ui.erro}>{mensagemErro(lista.error)}</p>}
 
       {lista.data && (
         <>
-          <div className={ui.tabelaBox}>
-            <table className={ui.tabela}>
+          <Tabela atualizando={lista.isPlaceholderData}>
               <thead>
                 <tr>
                   <th className={ui.th}>
@@ -118,36 +108,35 @@ export function IdentitiesPage() {
                   const unidos = p.registros.filter(r => r.marcado);
                   const sugestoes = p.registros.length - unidos.length;
                   return (
-                    <tr key={p.base} onClick={() => setAberto(p.base)} className={`${ui.linha} cursor-pointer ${marcados.has(p.base) ? 'bg-blue-50' : ''}`}>
+                    <tr key={p.base} onClick={() => setAberto(p.base)} className={`${ui.linha} cursor-pointer ${marcados.has(p.base) ? ui.linhaMarcada : ''}`}>
                       <td className={ui.td} onClick={e => e.stopPropagation()}>
                         <input type="checkbox" aria-label={`Selecionar ${p.nome ?? p.base}`} checked={marcados.has(p.base)} disabled={!podeIrNoLote(p) || confirmar.isPending}
                           title={p.situacao === 'cpf_diferente' ? 'CPF diferente: revise individualmente' : undefined} onChange={e => marcar([p], e.target.checked)} />
                       </td>
                       <td className={ui.td}>{p.nome ?? '—'}</td>
-                      <td className={`${ui.td} whitespace-nowrap`}>{p.cpf ? fmtCPF(p.cpf) : '—'}</td>
+                      <td className={`${ui.td} ${ui.num}`}>{p.cpf ? fmtCPF(p.cpf) : '—'}</td>
                       <td className={ui.td}>{unicos(unidos.flatMap(r => r.emails)).map(e => <div key={e}>{e}</div>)}</td>
                       <td className={ui.td}>
                         {unidos.filter(r => !(r.origem === 'eskolare' && r.chave === p.base)).map(r => (
-                          <div key={idRegistro(r)} className="text-xs"><span className="text-slate-500">{ORIGEM_LABEL[r.origem]}:</span> {r.nomes.join(' / ') || '(sem nome)'}</div>
+                          <div key={idRegistro(r)} className="mb-0.5 flex items-center gap-1.5 text-xs"><SeloSistema sistema={r.origem} /> {r.nomes.join(' / ') || '(sem nome)'}</div>
                         ))}
                         {sugestoes > 0 && <div className="text-xs font-medium text-amber-700">+ {plural(sugestoes, 'registro parecido', 'registros parecidos')} para analisar</div>}
                         {unidos.length === 1 && !sugestoes && <span className="text-slate-400">—</span>}
                       </td>
-                      <td className={ui.td}><Badge classe={SITUACOES[p.situacao].classe} title={SITUACOES[p.situacao].dica}>{SITUACOES[p.situacao].label}</Badge></td>
+                      <td className={ui.td}><Badge tom={SITUACOES[p.situacao].tom} title={SITUACOES[p.situacao].dica}>{SITUACOES[p.situacao].label}</Badge></td>
                       <td className={ui.td}><AcoesLinha onEditar={() => setAberto(p.base)} /></td>
                     </tr>
                   );
                 })}
-                {items.length === 0 && <tr><td className={ui.td} colSpan={7}>Nenhuma pessoa com esses filtros.</td></tr>}
+                {items.length === 0 && <tr><td className={ui.td} colSpan={7}>Nenhuma pessoa com esses filtros. Use “Limpar filtros” para voltar às pendentes.</td></tr>}
               </tbody>
-            </table>
-          </div>
+          </Tabela>
           <Paginacao offset={offset} total={total} tamanho={PAGE_SIZE} onChange={setOffset} />
         </>
       )}
 
       {marcados.size > 0 && (
-        <div className="fixed bottom-5 left-1/2 z-[800] flex -translate-x-1/2 items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3 shadow-xl">
+        <div className="fixed bottom-5 left-1/2 z-[800] flex -translate-x-1/2 animate-barra items-center gap-3 rounded-xl bg-white px-5 py-3 shadow-xl">
           <Botao tom="azul" icone={ShieldCheck} disabled={confirmar.isPending} onClick={confirmarLote}>
             {confirmar.isPending ? 'Confirmando…' : `Confirmar ${plural(marcados.size, 'selecionada', 'selecionadas')}`}
           </Botao>

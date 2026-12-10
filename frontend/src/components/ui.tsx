@@ -1,9 +1,14 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
-import { FlaskConical, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { envioStatus } from '../lib/envioStatus';
 import { ui } from '../lib/estilos';
+import { PainelContext } from '../lib/painel';
+import { SISTEMAS } from '../lib/sistemas';
+import type { Sistema } from '../lib/sistemas';
+import { TONS } from '../lib/tons';
+import type { Tom } from '../lib/tons';
 import type { SyncProgress } from '../types';
 
 const BOTAO = {
@@ -18,8 +23,9 @@ export function Botao({ tom = 'neutro', icone: Icone, className = '', children, 
   ButtonHTMLAttributes<HTMLButtonElement> & { tom?: keyof typeof BOTAO; icone?: LucideIcon }) {
   return (
     <button type="button" {...props}
-      className={`inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border-0 px-4 font-sans text-sm font-medium whitespace-nowrap
-        focus-visible:ring-2 focus-visible:ring-blue-300 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${BOTAO[tom]} ${className}`}>
+      className={`inline-flex h-9 cursor-pointer items-center justify-center gap-2 rounded-lg border-0 px-4 font-sans text-sm font-medium whitespace-nowrap
+        transition-[background-color,color,transform] duration-150 enabled:active:scale-[.98]
+        focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${BOTAO[tom]} ${className}`}>
       {Icone && <Icone size={16} aria-hidden />}{children}
     </button>
   );
@@ -29,10 +35,10 @@ export function Botao({ tom = 'neutro', icone: Icone, className = '', children, 
 export function Cabecalho({ icone: Icone, titulo, descricao, children }:
   { icone: LucideIcon; titulo: string; descricao?: ReactNode; children?: ReactNode }) {
   return (
-    <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
-      <div className="max-w-3xl">
-        <h1 className="m-0 flex items-center gap-2 text-2xl font-semibold"><Icone size={24} className="text-slate-400" aria-hidden />{titulo}</h1>
-        {descricao && <p className="mt-1 mb-0 text-sm text-slate-500">{descricao}</p>}
+    <header className="mb-3 flex items-start justify-between gap-6 max-md:flex-wrap">
+      <div className="min-w-0">
+        <h1 className="m-0 flex items-center gap-2 text-xl font-semibold tracking-tight"><Icone size={20} className="text-slate-400" aria-hidden />{titulo}</h1>
+        {descricao && <p className="mt-0.5 mb-0 text-[13px] text-slate-500">{descricao}</p>}
       </div>
       {children}
     </header>
@@ -46,54 +52,69 @@ export function Progresso({ progress, rotulo }: { progress?: SyncProgress | null
     <div className="w-full min-w-48 text-xs text-slate-500" role="progressbar" aria-label={rotulo ?? 'Progresso'}
       aria-valuenow={temTotal ? pct : undefined} aria-valuemin={0} aria-valuemax={100}>
       <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
-        <div className={`h-full rounded-full bg-blue-500 transition-all ${temTotal ? '' : 'w-1/3 animate-pulse'}`}
+        <div className={`h-full rounded-full bg-blue-500 transition-all duration-300 ${temTotal ? '' : 'w-1/3 animate-pulse'}`}
           style={temTotal ? { width: `${pct}%` } : undefined} />
       </div>
-      <div className="mt-1">{rotulo}{temTotal ? ` ${progress.atual}/${progress.total}` : ' aguardando…'}</div>
+      <div className="mt-1 tabular-nums">{rotulo}{temTotal && ` ${progress.atual} de ${progress.total}`}</div>
     </div>
   );
 }
 
-/** Pílula de filtro (liga/desliga). */
+/** Pílula liga/desliga para opções que não têm contagem (as que têm ficam em FaixaKpis). */
 export function Chip({ ativo, onClick, children }: { ativo: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button type="button" aria-pressed={ativo} onClick={onClick}
-      className={`cursor-pointer rounded-full border-0 px-3.5 py-1.5 font-sans text-xs font-medium transition-colors
-        focus-visible:ring-2 focus-visible:ring-blue-300 focus-visible:outline-none ${
-        ativo ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}>
+      className={`cursor-pointer rounded-full border-0 px-3.5 py-1.5 font-sans text-xs font-medium whitespace-nowrap transition-colors duration-150
+        focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:outline-none ${
+        ativo ? 'bg-blue-500/12 text-blue-800' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
       {children}
     </button>
   );
 }
 
-/** Card de contagem do topo. `cor` = bolinha do status. */
-export function CardResumo({ titulo, valor, cor }: { titulo: string; valor: ReactNode; cor?: string }) {
+/** Badge suave, único em todo o sistema. `ponto={false}` para etiquetas que não são status. */
+export function Badge({ tom, title, ponto = true, icone: Icone, children }:
+  { tom: Tom; title?: string; ponto?: boolean; icone?: LucideIcon; children: ReactNode }) {
+  const t = TONS[tom];
   return (
-    <div className="box-border min-w-36 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-      <div className="flex items-center gap-1.5 text-xs text-slate-500">
-        {cor && <span className="size-2 rounded-full" style={{ background: cor }} />}{titulo}
-      </div>
-      <strong className="text-xl">{valor}</strong>
-    </div>
+    <span title={title} className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${t.fundo} ${t.texto}`}>
+      {Icone ? <Icone size={12} aria-hidden /> : ponto && <span aria-hidden className={`size-1.5 rounded-full ${t.ponto}`} />}{children}
+    </span>
   );
 }
 
-export function Badge({ classe, title, children }: { classe: string; title?: string; children: ReactNode }) {
-  return <span title={title} className={`rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ${classe}`}>{children}</span>;
+/** Selo de um sistema: sempre com o ícone e a cor dele. */
+export function SeloSistema({ sistema, title }: { sistema: Sistema; title?: string }) {
+  const { nome, tom, icone } = SISTEMAS[sistema];
+  return <Badge tom={tom} icone={icone} title={title}>{nome}</Badge>;
 }
 
 export function EnvioBadge({ status, title }: { status: string | null; title?: string }) {
-  const { label, classe } = envioStatus(status);
-  return <Badge classe={classe} title={title}>{label}</Badge>;
+  const { label, tom } = envioStatus(status);
+  return <Badge tom={tom} title={title}>{label}</Badge>;
 }
 
-/** Aparece ao lado de todo botão de envio enquanto CONTA_AZUL_DRY_RUN=true. */
-export function SeloSimulacao() {
+/**
+ * Caixa das listas, com cabeçalho fixo. Cabendo na largura, quem rola é a página e o cabeçalho
+ * para abaixo do topo. Não cabendo, a caixa ganha rolagem própria (e o cabeçalho para no alto dela):
+ * `sticky` não atravessa um elemento com overflow, por isso os dois modos.
+ */
+export function Tabela({ atualizando = false, children }: { atualizando?: boolean; children: ReactNode }) {
+  const caixa = useRef<HTMLDivElement>(null);
+  const [cabe, setCabe] = useState(true);
+  useEffect(() => {
+    const el = caixa.current, tabela = el?.querySelector('table');
+    if (!el || !tabela) return;
+    const medir = () => setCabe(tabela.offsetWidth <= el.clientWidth + 1);
+    const ro = new ResizeObserver(medir);
+    ro.observe(el); ro.observe(tabela);
+    return () => ro.disconnect();
+  }, []);
   return (
-    <span title="CONTA_AZUL_DRY_RUN=true: nada é enviado ao Conta Azul"
-      className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-amber-800">
-      <FlaskConical size={12} aria-hidden /> modo simulação
-    </span>
+    <div ref={caixa} aria-busy={atualizando} style={{ '--th-topo': cabe ? 'var(--topo)' : '0px' } as React.CSSProperties}
+      className={`relative rounded-xl bg-white shadow-sm transition-opacity duration-150 ${cabe ? 'overflow-clip' : 'max-h-[75vh] overflow-auto'} ${atualizando ? 'opacity-60' : ''}`}>
+      <table className={ui.tabela}>{children}</table>
+    </div>
   );
 }
 
@@ -103,7 +124,7 @@ export function Paginacao({ offset, total, tamanho, onChange }: PaginacaoProps) 
   const pagina = Math.floor(offset / tamanho) + 1;
   const paginas = Math.max(1, Math.ceil(total / tamanho));
   return (
-    <div className="mt-4 flex items-center justify-center gap-3 text-sm text-slate-500">
+    <div className="mt-4 flex items-center justify-center gap-3 text-sm text-slate-500 tabular-nums">
       <Botao disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - tamanho))}>‹ Anterior</Botao>
       <span>Página {pagina} de {paginas}</span>
       <Botao disabled={pagina >= paginas} onClick={() => onChange(offset + tamanho)}>Próxima ›</Botao>
@@ -111,32 +132,35 @@ export function Paginacao({ offset, total, tamanho, onChange }: PaginacaoProps) 
   );
 }
 
-interface PainelProps { titulo: ReactNode; rotulo: string; onClose: () => void; children: ReactNode; modo?: 'drawer' | 'modal'; }
+interface PainelProps { titulo: ReactNode; rotulo: string; onClose: () => void; children: ReactNode; }
 
-const PAINEL = {
-  drawer: 'top-0 right-0 bottom-0 w-[560px] max-w-full rounded-l-xl',
-  modal: 'top-1/2 left-1/2 max-h-[90vh] w-[480px] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl',
-};
+const SAIDA_MS = 150;
 
-/** Painel sobre a página: drawer lateral ou modal central. Fecha com Esc e clique fora. */
-export function Painel({ titulo, rotulo, onClose, children, modo = 'drawer' }: PainelProps) {
+/** Painel lateral sobre a página. Fecha com Esc, no X e no clique fora, sempre com a animação de saída. */
+export function Painel({ titulo, rotulo, onClose, children }: PainelProps) {
+  const [saindo, setSaindo] = useState(false);
+  const fechar = useCallback(() => {
+    setSaindo(true);
+    setTimeout(onClose, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : SAIDA_MS);
+  }, [onClose]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && fechar();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [fechar]);
 
   return (
-    <>
-      <div onClick={onClose} className="fixed inset-0 z-[900] bg-slate-900/30" />
+    <PainelContext.Provider value={fechar}>
+      <div onClick={fechar} className={`fixed inset-0 z-[900] animate-fundo bg-slate-900/30 transition-opacity duration-150 ${saindo ? 'opacity-0' : ''}`} />
       <aside role="dialog" aria-modal="true" aria-label={rotulo}
-        className={`fixed z-[901] box-border overflow-y-auto bg-white p-6 font-sans text-slate-800 shadow-xl ${PAINEL[modo]}`}>
+        className={`fixed top-0 right-0 bottom-0 z-[901] box-border w-[560px] max-w-full animate-drawer overflow-y-auto rounded-l-xl bg-white p-6 font-sans text-slate-800 shadow-xl
+          transition-[opacity,transform] duration-150 ease-in ${saindo ? 'translate-x-10 opacity-0' : ''}`}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className={`${ui.h2} mb-0!`}>{titulo}</h2>
-          <Botao tom="discreto" className="px-2!" onClick={onClose} aria-label="Fechar"><X size={18} aria-hidden /></Botao>
+          <Botao tom="discreto" className="px-2!" onClick={fechar} aria-label="Fechar"><X size={18} aria-hidden /></Botao>
         </div>
         {children}
       </aside>
-    </>
+    </PainelContext.Provider>
   );
 }

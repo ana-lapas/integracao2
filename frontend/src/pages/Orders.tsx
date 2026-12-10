@@ -7,16 +7,19 @@ import { AcoesLinha } from '../components/AcoesLinha';
 import { BarraFiltros, CampoBusca, CampoFiltro, Periodo } from '../components/BarraFiltros';
 import { SyncEskolare } from '../components/BotoesSync';
 import { BulkActionBar } from '../components/BulkActionBar';
+import { EsqueletoTabela } from '../components/Esqueleto';
+import { FaixaKpis } from '../components/FaixaKpis';
 import { EscolherPagamentos } from '../components/EscolherPagamentos';
 import { IdentidadeModal } from '../components/IdentidadeModal';
 import { OrderDetails, StatusBadge } from '../components/OrderDetails';
-import { Cabecalho, CardResumo, Chip, EnvioBadge, Paginacao } from '../components/ui';
+import { Cabecalho, EnvioBadge, Paginacao, Tabela } from '../components/ui';
 import { useEnvioContaAzul } from '../hooks/useEnvioContaAzul';
 import { useSyncPedidos } from '../hooks/useSyncEskolare';
 import { mensagemErro } from '../lib/apiError';
 import { acoesDoPedido, envioDoPedido } from '../lib/envioStatus';
 import { ui } from '../lib/estilos';
-import { ORDER_STATUS, STATUS_CARDS, fmtBRL, fmtCPF, fmtData, statusCor, statusLabel } from '../lib/orderStatus';
+import { kpis } from '../lib/kpis';
+import { ORDER_STATUS, fmtBRL, fmtCPF, fmtData, fmtDataCurta } from '../lib/orderStatus';
 import type { EskolareOrder, OrdersPage as OrdersResponse } from '../types';
 
 const PAGE_SIZE = 50;
@@ -68,33 +71,25 @@ export function OrdersPage() {
     <div className={ui.pagina}>
       <Cabecalho icone={ReceiptText} titulo="Pedidos"
         descricao="Pedidos baixados da Eskolare. Enviar cria as entradas em aberto no Conta Azul, uma por pagamento autorizado.">
-        <SyncEskolare mutation={sync.mutation} progress={sync.progress} ultima={fmtData(resumo?.ultima_sync ?? null)}
+        <SyncEskolare oQue="pedidos" mutation={sync.mutation} progress={sync.progress} ultima={resumo?.ultima_sync ? fmtDataCurta(resumo.ultima_sync) : undefined}
           resumo={d => `${d.total} pedidos processados, ${d.inseridos} gravados, ${d.erros} erros.`} />
       </Cabecalho>
 
-      {/* Cards: visão geral (não depende dos filtros) */}
-      <div className="mb-5 flex flex-wrap gap-3">
-        <CardResumo titulo="Total" valor={resumo?.total ?? '—'} />
-        {STATUS_CARDS.map(s => <CardResumo key={s} titulo={statusLabel(s)} valor={resumo?.por_status[s] ?? 0} cor={statusCor(s)} />)}
-      </div>
-
-      <BarraFiltros total={total} ativo={JSON.stringify(filtros) !== JSON.stringify(FILTROS_VAZIOS)} onLimpar={() => mudar(FILTROS_VAZIOS)}
-        chips={Object.keys(ORDER_STATUS).map(s => (
-          <Chip key={s} ativo={filtros.status.includes(s)} onClick={() => alternarStatus(s)}>{statusLabel(s)}</Chip>
-        ))}>
-        <CampoBusca valor={filtros.search} placeholder="Nº do pedido ou cliente" onChange={search => mudar({ search })} />
-        <CampoFiltro label="Ciclo" className="w-24" type="number" min={2000} max={2100} value={filtros.cycle} placeholder="2026"
+      <BarraFiltros total={orders.data?.total} ativo={JSON.stringify(filtros) !== JSON.stringify(FILTROS_VAZIOS)} onLimpar={() => mudar(FILTROS_VAZIOS)}
+        kpis={<FaixaKpis total={resumo?.total} ativos={filtros.status} onAlternar={alternarStatus} onTotal={() => mudar({ status: [] })}
+          itens={kpis(ORDER_STATUS, resumo?.por_status, filtros.status)} />}>
+        <CampoBusca valor={filtros.search} placeholder="nº do pedido ou cliente" onChange={search => mudar({ search })} />
+        <CampoFiltro label="Ciclo" className="w-32" type="number" min={2000} max={2100} value={filtros.cycle} placeholder="2026"
           onChange={e => mudar({ cycle: e.target.value })} />
         <Periodo label="Criado em" de={filtros.dateFrom} ate={filtros.dateTo} onChange={mudar} />
       </BarraFiltros>
 
-      {orders.isLoading && <p>Carregando…</p>}
+      {orders.isLoading && <EsqueletoTabela colunas={8} rotulo="Carregando pedidos…" />}
       {orders.isError && <p className={ui.erro}>{mensagemErro(orders.error)}</p>}
 
       {orders.data && (
         <>
-          <div className={ui.tabelaBox}>
-            <table className={ui.tabela}>
+          <Tabela atualizando={orders.isPlaceholderData}>
               <thead>
                 <tr>
                   <th className={ui.th}>
@@ -111,18 +106,18 @@ export function OrdersPage() {
                 {linhas.map(({ o, id, acoes }) => {
                   const n = o.groups?.length ?? 0;
                   return (
-                    <tr key={id} onClick={() => setAberto(o)} className={`${ui.linha} cursor-pointer ${envio.marcados.has(id) ? 'bg-blue-50' : ''}`}>
+                    <tr key={id} onClick={() => setAberto(o)} className={`${ui.linha} cursor-pointer ${envio.marcados.has(id) ? ui.linhaMarcada : ''}`}>
                       <td className={ui.td} onClick={e => e.stopPropagation()} title={acoes.motivo ?? undefined}>
                         <input type="checkbox" aria-label={`Selecionar ${o.order_number}`} checked={envio.marcados.has(id)}
                           disabled={!acoes.enviar || envio.ocupado} onChange={e => acoes.enviar && envio.marcar([acoes.enviar], e.target.checked)} />
                       </td>
-                      <td className={`${ui.td} whitespace-nowrap`}>{o.order_number}</td>
-                      <td className={ui.td}>{o.customer_name ?? '—'}</td>
-                      <td className={`${ui.td} whitespace-nowrap`}>{fmtCPF(o.customer_cpf)}</td>
+                      <td className={`${ui.td} ${ui.num}`}>{o.order_number}</td>
+                      <td className={`${ui.td} min-w-28`}>{o.customer_name ?? '—'}</td>
+                      <td className={`${ui.td} ${ui.num}`}>{fmtCPF(o.customer_cpf)}</td>
                       <td className={ui.td}>{n === 1 ? '1 aluno' : `${n} alunos`}</td>
                       <td className={ui.td}><StatusBadge status={o.status} /></td>
-                      <td className={`${ui.td} text-right whitespace-nowrap`}>{fmtBRL(o.total)}</td>
-                      <td className={`${ui.td} whitespace-nowrap`}>{fmtData(o.date_updated)}</td>
+                      <td className={`${ui.td} ${ui.num} text-right`}>{fmtBRL(o.total)}</td>
+                      <td className={`${ui.td} ${ui.num}`} title={fmtData(o.date_updated)}>{fmtDataCurta(o.date_updated)}</td>
                       <td className={ui.td}><EnvioBadge status={envioDoPedido(o)} /></td>
                       <td className={ui.td}>
                         <AcoesLinha onDetalhes={() => setAberto(o)} onEditar={() => setEditando(id)} envio={{
@@ -137,12 +132,11 @@ export function OrdersPage() {
                 })}
                 {linhas.length === 0 && (
                   <tr><td className={ui.td} colSpan={10}>
-                    {resumo?.total ? 'Nenhum pedido com esses filtros.' : 'Nenhum pedido. Clique em “Sincronizar Eskolare”.'}
+                    {resumo?.total ? 'Nenhum pedido com esses filtros. Use “Limpar filtros” para ver todos.' : 'Ainda não há pedidos. Clique em “Sincronizar Eskolare” para trazê-los.'}
                   </td></tr>
                 )}
               </tbody>
-            </table>
-          </div>
+          </Tabela>
           <Paginacao offset={offset} total={total} tamanho={PAGE_SIZE} onChange={setOffset} />
         </>
       )}

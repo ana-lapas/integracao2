@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LockKeyhole } from 'lucide-react';
+import { Marca } from '../components/Topo';
 import { Botao } from '../components/ui';
 import { useAuth } from '../hooks/useAuth';
 import { mensagemErro } from '../lib/apiError';
@@ -32,8 +32,8 @@ export function LoginPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 font-sans text-slate-800">
       <div className={`${ui.card} w-full max-w-sm p-8!`}>
-        <h1 className="m-0 flex items-center gap-2 text-xl font-semibold"><LockKeyhole size={20} className="text-slate-400" aria-hidden />Conciliação Financeira</h1>
-        <p className={ui.texto}>Acesso restrito</p>
+        <h1 className="m-0 text-xl"><Marca /></h1>
+        <p className={`${ui.texto} mt-1!`}>Da Eskolare ao Conta Azul. Acesso restrito.</p>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <label className="text-sm font-medium">E-mail
             <input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required className={`${ui.input} mt-1 w-full`} />

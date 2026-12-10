@@ -1,7 +1,8 @@
-import { EnvioBadge, Painel } from './ui';
+import { Badge, EnvioBadge, Painel } from './ui';
 import { ui } from '../lib/estilos';
+import type { Tom } from '../lib/tons';
 import type { EskolareOrder, Money, OrderGroup } from '../types';
-import { fmtBRL, fmtCPF, fmtData, statusCor, statusLabel } from '../lib/orderStatus';
+import { fmtBRL, fmtCPF, fmtData, statusLabel, statusTom } from '../lib/orderStatus';
 
 const nomeAluno = (g: OrderGroup) => {
   const s = g.enrollment?.student;
@@ -10,16 +11,12 @@ const nomeAluno = (g: OrderGroup) => {
 
 
 export function Campo({ label, children }: { label: string; children: React.ReactNode }) {
-  return <div className="mb-1 text-[13px]"><span className="text-slate-500">{label}:</span> {children ?? '—'}</div>;
+  return <div className="mb-1 text-[13px] tabular-nums"><span className="text-slate-500">{label}:</span> {children ?? '—'}</div>;
 }
 
-/** Badge colorido de status. Padrão: mapa de status de orders; `label`/`cor` permitem outros mapas (ex.: payments). */
-export function StatusBadge({ status, label, cor }: { status: string; label?: string; cor?: string }) {
-  return (
-    <span className="rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap text-white" style={{ background: cor ?? statusCor(status) }}>
-      {label ?? statusLabel(status)}
-    </span>
-  );
+/** Badge de status. Padrão: mapa de status de orders; `label`/`tom` permitem outros mapas (ex.: payments). */
+export function StatusBadge({ status, label, tom }: { status: string; label?: string; tom?: Tom }) {
+  return <Badge tom={tom ?? statusTom(status)}>{label ?? statusLabel(status)}</Badge>;
 }
 
 /** Drawer lateral com o detalhe completo de uma order (dados já carregados na listagem). */
@@ -54,8 +51,8 @@ export function OrderDetails({ order, onClose }: { order: EskolareOrder; onClose
 
         <section className={ui.secao}>
           <h3 className={ui.h3}>Produtos</h3>
-          <div className={ui.tabelaBox}><table className={ui.tabela}>
-            <thead><tr><th className={ui.th}>Produto</th><th className={ui.th}>Qtd</th><th className={ui.th}>Unitário</th><th className={ui.th}>Aluno</th></tr></thead>
+          <div className={ui.tabelaBoxSimples}><table className={ui.tabela}>
+            <thead><tr><th className={ui.thSimples}>Produto</th><th className={ui.thSimples}>Qtd</th><th className={ui.thSimples}>Unitário</th><th className={ui.thSimples}>Aluno</th></tr></thead>
             <tbody>
               {groups.flatMap(g => (g.lines ?? []).map(l => (
                 <tr key={l.uid}>
@@ -92,7 +89,7 @@ export function OrderDetails({ order, onClose }: { order: EskolareOrder; onClose
           <section className={ui.secao}>
             <h3 className={ui.h3}>Tags</h3>
             {(order.tags ?? []).map(t => (
-              <span key={t} className="mr-1.5 rounded-full bg-slate-100 px-2 py-0.5 text-xs">{t}</span>
+              <span key={t} className="mr-1.5 rounded-full bg-slate-500/10 px-2 py-0.5 text-xs">{t}</span>
             ))}
           </section>
         )}

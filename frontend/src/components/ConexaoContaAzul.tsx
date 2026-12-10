@@ -1,6 +1,7 @@
 import { CircleCheck, CircleX, Link2, Unplug } from 'lucide-react';
 import { toast } from 'sonner';
-import { Badge, Botao, SeloSimulacao } from './ui';
+import { EsqueletoBloco } from './Esqueleto';
+import { Badge, Botao, SeloSistema } from './ui';
 import { useConectarContaAzul, useContaAzulStatus, useDesconectarContaAzul, useEmpresaContaAzul } from '../hooks/useContaAzulStatus';
 import { mensagemErro } from '../lib/apiError';
 import { ui } from '../lib/estilos';
@@ -29,12 +30,13 @@ export function ConexaoContaAzul() {
     <section className={ui.card}>
       <div className="mb-1 flex flex-wrap items-center gap-2">
         <h2 className={`${ui.h2} mb-0!`}>1. Conexão</h2>
-        {s && <Badge classe={producao ? 'bg-red-100 text-red-700' : 'bg-sky-100 text-sky-700'}>{producao ? 'Produção' : 'Conta de teste'}</Badge>}
-        {s?.dry_run && <SeloSimulacao />}
+        <SeloSistema sistema="conta_azul" />
+        {s && <Badge tom={producao ? 'vermelho' : 'cinza'}>{producao ? 'Produção' : 'Conta de teste'}</Badge>}
+        {s?.dry_run && <Badge tom="ambar">Simulação ligada</Badge>}
       </div>
       <p className={ui.texto}>Autorize o sistema a criar contatos e receitas na sua conta do Conta Azul.</p>
 
-      {status.isLoading && <p>Carregando…</p>}
+      {status.isLoading && <EsqueletoBloco rotulo="Verificando a conexão com o Conta Azul…" linhas={1} />}
       {status.isError && <p className={ui.erro}>Não foi possível ler o status: {mensagemErro(status.error)}</p>}
       {s && (
         <div className="flex flex-wrap items-center justify-between gap-3">

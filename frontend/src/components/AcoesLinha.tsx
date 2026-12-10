@@ -8,7 +8,7 @@ function Icone({ icone: I, dica, cor = 'hover:text-blue-600', disabled, onClick 
   return (   // title no span: a dica aparece mesmo com o botão desabilitado
     <span title={dica}>
       <button type="button" aria-label={dica} disabled={disabled} onClick={onClick}
-        className={`inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 text-slate-500
+        className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border-0 bg-transparent p-0 text-slate-500 transition-colors duration-150
           enabled:hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-30 focus-visible:ring-2 focus-visible:ring-blue-300 focus-visible:outline-none ${cor}`}>
         <I size={16} aria-hidden />
       </button>

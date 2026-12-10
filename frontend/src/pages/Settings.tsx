@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { api } from '../lib/api';
 import { BotaoBaixar } from '../components/BotoesSync';
 import { ConexaoContaAzul } from '../components/ConexaoContaAzul';
+import { EsqueletoBloco } from '../components/Esqueleto';
 import { Botao, Cabecalho } from '../components/ui';
 import { mensagemErro } from '../lib/apiError';
 import { ui } from '../lib/estilos';
@@ -75,13 +76,13 @@ export function SettingsPage() {
         <section className={ui.card}>
           <h2 className={ui.h2}>2. Categorias</h2>
           <p className={ui.texto}>Traz do Conta Azul as categorias de receita usadas abaixo e na tela de Produtos.</p>
-          <BotaoBaixar pendente={syncCategorias.isPending} onClick={() => syncCategorias.mutate()}>Sincronizar Categorias do CA</BotaoBaixar>
+          <BotaoBaixar pendente={syncCategorias.isPending} fazendo="Buscando categorias no Conta Azul…" onClick={() => syncCategorias.mutate()}>Sincronizar Categorias do CA</BotaoBaixar>
         </section>
 
         <section className={ui.card}>
           <h2 className={ui.h2}>3. Padrões do envio</h2>
           <p className={ui.texto}>Usados em todas as receitas enviadas.</p>
-          {dados.isLoading && <p>Carregando…</p>}
+          {dados.isLoading && <EsqueletoBloco rotulo="Buscando as contas financeiras no Conta Azul…" />}
           {dados.isError && <p className={ui.erro}>{mensagemErro(dados.error)}</p>}
           {dados.data?.aviso && <p className={ui.aviso}>Contas financeiras indisponíveis: {dados.data.aviso}</p>}
           {dados.data && (

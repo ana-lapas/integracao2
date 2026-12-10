@@ -1,23 +1,21 @@
 import type { EskolareOrder, EskolarePayment } from '../types';
+import type { Tom } from './tons';
 
 // Regras de negócio (RN-xx): backend/app/services/conta_azul/__init__.py
 
-const VERDE = 'bg-emerald-100 text-emerald-700';
-const CINZA = 'bg-slate-100 text-slate-600';
-
-/** status_envio → rótulo pt-BR + classes do badge. RN-02: "Enviado" = entrada criada em aberto, não "recebido". */
-const ENVIO_STATUS: Record<string, { label: string; classe: string }> = {
-  PENDENTE_ENVIO:   { label: 'Pendente',        classe: CINZA },
-  ENVIANDO:         { label: 'Enviando',        classe: 'bg-blue-100 text-blue-700' },
-  ENVIADO:          { label: 'Enviado',         classe: VERDE },
-  SINCRONIZADO:     { label: 'Enviado',         classe: VERDE },
-  ERRO:             { label: 'Erro',            classe: 'bg-red-100 text-red-700' },
-  VERIFICAR_MANUAL: { label: 'Verificar no CA', classe: 'bg-amber-100 text-amber-800' },
-  IGNORADO:         { label: 'Ignorado',        classe: 'bg-slate-200 text-slate-500' },
+/** status_envio → rótulo pt-BR + tom do badge. RN-02: "Enviado" = entrada criada em aberto, não "recebido". */
+const ENVIO_STATUS: Record<string, { label: string; tom: Tom }> = {
+  PENDENTE_ENVIO:   { label: 'Pendente',        tom: 'cinza' },
+  ENVIANDO:         { label: 'Enviando',        tom: 'azul' },
+  ENVIADO:          { label: 'Enviado',         tom: 'verde' },
+  SINCRONIZADO:     { label: 'Enviado',         tom: 'verde' },
+  ERRO:             { label: 'Erro',            tom: 'vermelho' },
+  VERIFICAR_MANUAL: { label: 'Verificar no CA', tom: 'ambar' },
+  IGNORADO:         { label: 'Ignorado',        tom: 'cinza' },
 };
 
 export const envioStatus = (s: string | null) =>
-  ENVIO_STATUS[s ?? 'PENDENTE_ENVIO'] ?? { label: s ?? '—', classe: CINZA };
+  ENVIO_STATUS[s ?? 'PENDENTE_ENVIO'] ?? { label: s ?? '—', tom: 'cinza' as const };
 
 const enviavel = (s: string | null) => !['ENVIADO', 'SINCRONIZADO', 'IGNORADO', 'VERIFICAR_MANUAL'].includes(s ?? '');
 /** RN-09: só antes de existir entrada no Conta Azul. */

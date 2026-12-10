@@ -10,7 +10,7 @@ export function BulkActionBar({ envio: e }: { envio: EnvioContaAzul }) {
   if (!n && !isPending && !data && !error) return null;
 
   return (
-    <div className="fixed bottom-5 left-1/2 z-[800] box-border w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-slate-200 bg-white px-5 py-3 font-sans text-sm text-slate-800 shadow-xl">
+    <div className="fixed bottom-5 left-1/2 z-[800] box-border w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 animate-barra rounded-xl bg-white px-5 py-3 font-sans text-sm text-slate-800 shadow-xl">
       {!isPending && error && <div role="alert" className="mb-2 text-red-700">{error.message}</div>}
       {!isPending && data && (
         <div role="status" className="mb-2">
@@ -29,7 +29,7 @@ export function BulkActionBar({ envio: e }: { envio: EnvioContaAzul }) {
       )}
 
       {isPending ? (
-        <Progresso progress={e.progress} rotulo={e.dryRun ? 'Simulando envio…' : 'Enviando para o Conta Azul…'} />
+        <Progresso progress={e.progress} rotulo={e.dryRun ? 'Simulando o envio…' : 'Criando entradas no Conta Azul…'} />
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           {n > 0 && (
