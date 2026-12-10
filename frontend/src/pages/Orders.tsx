@@ -4,7 +4,10 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { SyncButton } from '../components/SyncButton';
 import { OrderDetails, StatusBadge } from '../components/OrderDetails';
+import { Botao, CardResumo, Chip, Paginacao } from '../components/ui';
 import { useSyncStreamMutation } from '../hooks/useSyncStreamMutation';
+import { mensagemErro } from '../lib/apiError';
+import { ui } from '../lib/estilos';
 import { ORDER_STATUS, STATUS_CARDS, fmtBRL, fmtCPF, fmtData, statusCor, statusLabel } from '../lib/orderStatus';
 import type { EskolareOrder, OrdersPage as OrdersResponse } from '../types';
 
@@ -14,10 +17,6 @@ const INVALIDATE = ['orders'];
 
 interface Filtros { status: string[]; cycle: string; search: string; dateFrom: string; dateTo: string; }
 const FILTROS_VAZIOS: Filtros = { status: [], cycle: '', search: '', dateFrom: '', dateTo: '' };
-
-const th: React.CSSProperties = { textAlign: 'left', padding: '8px 10px', borderBottom: '2px solid #ccc', whiteSpace: 'nowrap' };
-const td: React.CSSProperties = { padding: '6px 10px', borderBottom: '1px solid #eee' };
-const card: React.CSSProperties = { border: '1px solid #ddd', borderRadius: 6, padding: '10px 14px', minWidth: 120 };
 
 /** Aba de orders: sync com progresso (SSE) + cards + filtros + tabela + drawer de detalhes. */
 export function OrdersPage() {
@@ -53,97 +52,84 @@ export function OrdersPage() {
 
   const resumo = orders.data?.resumo;
   const total = orders.data?.total ?? 0;
-  const pagina = Math.floor(offset / PAGE_SIZE) + 1;
-  const paginas = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
-    <div style={{ padding: 24, fontFamily: 'system-ui' }}>
-      <h1>🧾 Pedidos</h1>
+    <div className={ui.pagina}>
+      <h1 className={ui.titulo}>🧾 Pedidos</h1>
 
-      <div style={{ marginBottom: 16 }}>
+      <div className="mb-4">
         <SyncButton
           mutation={sync.mutation}
           progress={sync.progress}
           label="🔄 Sincronizar Pedidos"
           successLabel={(d) => `${d.total} pedidos processados, ${d.inseridos} gravados, ${d.erros} erros (${d.duracao_s}s)`}
         />
-        <div style={{ fontSize: 13, color: '#666', marginTop: 6 }}>Última sync: {fmtData(resumo?.ultima_sync ?? null)}</div>
+        <div className="mt-1.5 text-[13px] text-slate-500">Última sync: {fmtData(resumo?.ultima_sync ?? null)}</div>
       </div>
 
       {/* Cards: visão geral (não depende dos filtros) */}
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 20 }}>
-        <div style={card}><div style={{ fontSize: 12, color: '#666' }}>Total</div><strong style={{ fontSize: 20 }}>{resumo?.total ?? '—'}</strong></div>
-        {STATUS_CARDS.map(s => (
-          <div key={s} style={{ ...card, borderLeft: `4px solid ${statusCor(s)}` }}>
-            <div style={{ fontSize: 12, color: '#666' }}>{statusLabel(s)}</div>
-            <strong style={{ fontSize: 20 }}>{resumo?.por_status[s] ?? 0}</strong>
-          </div>
-        ))}
+      <div className="mb-5 flex flex-wrap gap-3">
+        <CardResumo titulo="Total" valor={resumo?.total ?? '—'} />
+        {STATUS_CARDS.map(s => <CardResumo key={s} titulo={statusLabel(s)} valor={resumo?.por_status[s] ?? 0} cor={statusCor(s)} />)}
       </div>
 
       {/* Filtros */}
-      <fieldset style={{ border: '1px solid #eee', borderRadius: 6, marginBottom: 12, padding: 12 }}>
-        <legend style={{ fontSize: 13, color: '#666' }}>Filtros</legend>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+      <div className={`${ui.card} mb-4`}>
+        <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label="Filtrar por status">
           {Object.keys(ORDER_STATUS).map(s => (
-            <label key={s} style={{ fontSize: 13 }}>
-              <input type="checkbox" checked={filtros.status.includes(s)} onChange={() => alternarStatus(s)} /> {statusLabel(s)}
-            </label>
+            <Chip key={s} ativo={filtros.status.includes(s)} onClick={() => alternarStatus(s)}>{statusLabel(s)}</Chip>
           ))}
         </div>
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+        <div className="flex flex-wrap items-center gap-3 text-[13px] text-slate-600">
           <label>Ciclo: <input type="number" min={2000} max={2100} value={filtros.cycle} placeholder="2026"
-            onChange={e => mudar({ cycle: e.target.value })} style={{ width: 80, padding: 4 }} /></label>
+            onChange={e => mudar({ cycle: e.target.value })} className={`${ui.input} w-24`} /></label>
           <label>Busca: <input value={filtros.search} placeholder="nº do pedido ou cliente" maxLength={100}
-            onChange={e => mudar({ search: e.target.value })} style={{ width: 220, padding: 4 }} /></label>
-          <label>Criado de: <input type="date" value={filtros.dateFrom} onChange={e => mudar({ dateFrom: e.target.value })} /></label>
-          <label>até: <input type="date" value={filtros.dateTo} onChange={e => mudar({ dateTo: e.target.value })} /></label>
-          <button onClick={() => mudar(FILTROS_VAZIOS)}>Limpar</button>
-          <span style={{ color: '#666' }}>{total} encontrados</span>
+            onChange={e => mudar({ search: e.target.value })} className={`${ui.input} w-56`} /></label>
+          <label>Criado de: <input type="date" value={filtros.dateFrom} onChange={e => mudar({ dateFrom: e.target.value })} className={ui.input} /></label>
+          <label>até: <input type="date" value={filtros.dateTo} onChange={e => mudar({ dateTo: e.target.value })} className={ui.input} /></label>
+          <Botao onClick={() => mudar(FILTROS_VAZIOS)}>Limpar</Botao>
+          <span>{total} encontrados</span>
         </div>
-      </fieldset>
+      </div>
 
       {orders.isLoading && <p>Carregando…</p>}
-      {orders.isError && <p style={{ color: '#dc3545' }}>❌ {orders.error.message}</p>}
+      {orders.isError && <p className={ui.erro}>❌ {mensagemErro(orders.error)}</p>}
 
       {orders.data && (
         <>
-          <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 14 }}>
-            <thead>
-              <tr>
-                <th style={th}>Número</th><th style={th}>Cliente</th><th style={th}>CPF</th><th style={th}>Alunos</th>
-                <th style={th}>Status</th><th style={th}>Total</th><th style={th}>Atualizado</th><th style={th}>Ações</th>
-              </tr>
-            </thead>
-            <tbody>
-              {orders.data.items.map(o => {
-                const n = o.groups?.length ?? 0;
-                return (
-                  <tr key={o.eskolare_uid}>
-                    <td style={td}>{o.order_number}</td>
-                    <td style={td}>{o.customer_name ?? '—'}</td>
-                    <td style={td}>{fmtCPF(o.customer_cpf)}</td>
-                    <td style={td}>{n === 1 ? '1 aluno' : `${n} alunos`}</td>
-                    <td style={td}><StatusBadge status={o.status} /></td>
-                    <td style={{ ...td, textAlign: 'right' }}>{fmtBRL(o.total)}</td>
-                    <td style={td}>{fmtData(o.date_updated)}</td>
-                    <td style={td}><button onClick={() => setSelecionada(o)}>Detalhes</button></td>
-                  </tr>
-                );
-              })}
-              {orders.data.items.length === 0 && (
-                <tr><td style={td} colSpan={8}>
-                  {resumo?.total ? 'Nenhum pedido com esses filtros.' : 'Nenhum pedido sincronizado. Clique em “Sincronizar Pedidos”.'}
-                </td></tr>
-              )}
-            </tbody>
-          </table>
-
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 12 }}>
-            <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>‹ Anterior</button>
-            <span>Página {pagina} de {paginas}</span>
-            <button disabled={pagina >= paginas} onClick={() => setOffset(offset + PAGE_SIZE)}>Próxima ›</button>
+          <div className={ui.tabelaBox}>
+            <table className={ui.tabela}>
+              <thead>
+                <tr>
+                  <th className={ui.th}>Número</th><th className={ui.th}>Cliente</th><th className={ui.th}>CPF</th><th className={ui.th}>Alunos</th>
+                  <th className={ui.th}>Status</th><th className={`${ui.th} text-right!`}>Total</th><th className={ui.th}>Atualizado</th><th className={ui.th}>Ações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orders.data.items.map(o => {
+                  const n = o.groups?.length ?? 0;
+                  return (
+                    <tr key={o.eskolare_uid} className={ui.linha}>
+                      <td className={ui.td}>{o.order_number}</td>
+                      <td className={ui.td}>{o.customer_name ?? '—'}</td>
+                      <td className={ui.td}>{fmtCPF(o.customer_cpf)}</td>
+                      <td className={ui.td}>{n === 1 ? '1 aluno' : `${n} alunos`}</td>
+                      <td className={ui.td}><StatusBadge status={o.status} /></td>
+                      <td className={`${ui.td} text-right`}>{fmtBRL(o.total)}</td>
+                      <td className={ui.td}>{fmtData(o.date_updated)}</td>
+                      <td className={ui.td}><Botao onClick={() => setSelecionada(o)}>Detalhes</Botao></td>
+                    </tr>
+                  );
+                })}
+                {orders.data.items.length === 0 && (
+                  <tr><td className={ui.td} colSpan={8}>
+                    {resumo?.total ? 'Nenhum pedido com esses filtros.' : 'Nenhum pedido sincronizado. Clique em “Sincronizar Pedidos”.'}
+                  </td></tr>
+                )}
+              </tbody>
+            </table>
           </div>
+          <Paginacao offset={offset} total={total} tamanho={PAGE_SIZE} onChange={setOffset} />
         </>
       )}
 

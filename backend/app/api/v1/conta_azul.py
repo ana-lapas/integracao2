@@ -4,18 +4,22 @@ Auth por rota (não no router): o /callback é aberto pelo navegador vindo do
 Conta Azul, sem o JWT do Supabase — ele é protegido pelo `state` de uso único.
 """
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.core.security import require_auth
-from app.services.conta_azul import auth, configuracoes
+from app.services.conta_azul import auth, configuracoes, vinculos
 from app.services.conta_azul.receitas import ContaAzulApiError, traduzir_erro_para_usuario
 from app.services.conta_azul.settings import get_settings
 from app.services.conta_azul.sync import (
-    SyncEmAndamentoError, mensagem_erro, resumo_status, sync_conta_azul, sync_conta_azul_stream,
+    AcaoInvalidaError, SyncEmAndamentoError, ignorar_payment, mensagem_erro, restaurar_payment, resumo_status,
+    sync_conta_azul, sync_conta_azul_stream,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,6 +74,17 @@ def sync_stream():
     return StreamingResponse(sync_conta_azul_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
+class BulkIn(BaseModel):
+    payment_uids: list[UUID] = Field(min_length=1, max_length=500)
+
+
+@router.post("/sync/bulk", dependencies=[Depends(require_auth)])
+def sync_bulk(body: BulkIn):
+    """SSE: envia só os pagamentos escolhidos (1 ou mais). `done.pulados` diz quais ficaram de fora."""
+    return StreamingResponse(sync_conta_azul_stream([str(u) for u in body.payment_uids]),
+                             media_type="text/event-stream", headers=SSE_HEADERS)
+
+
 @router.post("/sync", dependencies=[Depends(require_auth)])
 def sync_bloqueante():
     """Sync bloqueante (cron/CLI). Retorna as stats finais."""
@@ -92,6 +107,17 @@ def _mensagem_ca(exc: Exception) -> str:
     if isinstance(exc, auth.ContaAzulAuthError):
         return "Conta Azul desconectado. Conecte pelo Dashboard."
     return traduzir_erro_para_usuario(exc)
+
+
+@contextmanager
+def _erros_ca() -> Iterator[None]:
+    """Falhas ao falar com o CA → HTTP. Nunca 401: o front o leria como login expirado."""
+    try:
+        yield
+    except auth.ContaAzulAuthError as e:
+        raise HTTPException(409, _mensagem_ca(e)) from e
+    except (ContaAzulApiError, httpx.HTTPError) as e:
+        raise HTTPException(502, _mensagem_ca(e)) from e
 
 
 @router.get("/categorias", dependencies=[Depends(require_auth)])
@@ -126,9 +152,68 @@ def salvar_configuracoes(body: ConfiguracaoIn):
 @router.post("/sync-categorias", dependencies=[Depends(require_auth)])
 def sync_categorias():
     """Atualiza a lista local de categorias a partir do CA."""
-    try:
+    with _erros_ca():
         return {"atualizadas": configuracoes.sincronizar_categorias_ca()}
-    except auth.ContaAzulAuthError as e:   # não usar 401: o front o leria como login expirado
-        raise HTTPException(409, _mensagem_ca(e)) from e
-    except (ContaAzulApiError, httpx.HTTPError) as e:
-        raise HTTPException(502, _mensagem_ca(e)) from e
+
+
+# --- pagamentos: contato, ignorar, restaurar ---------------------------------------------
+class ContatoIn(BaseModel):
+    contato_id: str = Field(min_length=1, max_length=255)
+    contato_nome: str = Field(min_length=1, max_length=255)
+
+
+@contextmanager
+def _erros_payment() -> Iterator[None]:
+    """Erros de negócio das ações por pagamento → HTTP."""
+    try:
+        yield
+    except vinculos.PagamentoNaoEncontradoError as e:
+        raise HTTPException(404, str(e)) from e
+    except (AcaoInvalidaError, SyncEmAndamentoError) as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@router.get("/contatos", dependencies=[Depends(require_auth)])
+def buscar_contatos(search: str = Query(min_length=3, max_length=100)):
+    """Busca clientes no Conta Azul: [{id, nome, documento, email}]."""
+    with _erros_ca():
+        return vinculos.buscar_contatos_ca(search)
+
+
+@router.get("/payments/{uid}/contato", dependencies=[Depends(require_auth)])
+def obter_contato(uid: UUID):
+    """Cliente original da Eskolare + vínculo atual (ou null)."""
+    with _erros_payment():
+        return vinculos.obter_vinculo(str(uid))
+
+
+@router.put("/payments/{uid}/contato", dependencies=[Depends(require_auth)])
+def salvar_contato(uid: UUID, body: ContatoIn):
+    """Vincula o cliente deste pagamento a um contato do CA (vale para todos os pedidos dele)."""
+    with _erros_payment():
+        return vinculos.salvar_vinculo(str(uid), body.contato_id, body.contato_nome)
+
+
+@router.delete("/payments/{uid}/contato", dependencies=[Depends(require_auth)])
+def remover_contato(uid: UUID):
+    """Volta ao contato automático."""
+    with _erros_payment():
+        return vinculos.remover_vinculo(str(uid))
+
+
+@router.post("/payments/{uid}/ignorar", dependencies=[Depends(require_auth)])
+def ignorar(uid: UUID):
+    """Soft delete: o pagamento deixa de ser enviado ao CA."""
+    with _erros_payment():
+        ignorar_payment(str(uid))
+    return {"status_envio": "IGNORADO"}
+
+
+@router.post("/payments/{uid}/restaurar", dependencies=[Depends(require_auth)])
+def restaurar(uid: UUID):
+    """Desfaz o ignorar."""
+    with _erros_payment():
+        restaurar_payment(str(uid))
+    return {"status_envio": "PENDENTE_ENVIO"}

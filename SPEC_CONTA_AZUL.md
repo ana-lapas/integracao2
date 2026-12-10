@@ -34,7 +34,7 @@ Ao clicar "Sincronizar Conta Azul" no Dashboard:
 ### Ambientes (`CONTA_AZUL_ENV` = `production` | `development`)
 - `conta_azul_credentials` tem 1 linha por `environment` (UNIQUE). Produção = id 1 (compartilhada com o Streamlit); teste = `development`.
 - Os UUIDs do CA mudam de uma conta para outra. Fora de produção, `tabela(nome)` (`settings.py`) acrescenta `_dev` a:
-  `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products`.
+  `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products`, `eskolare_customer_contato_ca`.
 - DDL: `backend/migrations/2026-12-09_conta_azul_ambientes_produtos.sql` (executado em 2026-12-09).
 - ⚠️ `eskolare_orders`/`eskolare_payments` são **únicos**: um envio real para a conta de teste marcaria os pedidos como `ENVIADO`
   e a produção os pularia. Decidir como separar ou limpar esse estado **antes** de usar `DRY_RUN=false` em `development`.
@@ -46,6 +46,10 @@ Ao clicar "Sincronizar Conta Azul" no Dashboard:
 - Re-sync do Eskolare já preserva `conta_azul_*`/`status_envio` (garantido em `orders.py`/`payments.py`).
 
 ### Contato (cliente no CA)
+- **Vínculo manual primeiro**: `eskolare_customer_contato_ca` (tela Pagamentos, ✏️). `chave` = e-mail do pedido em minúsculas; sem e-mail, o nome normalizado.
+  Lido em 1 query no início do sync. Vale para todos os pedidos do cliente; não altera receitas já criadas.
+  DDL: `backend/migrations/2026-12-10_vinculo_contato.sql`.
+- Sem vínculo → `obter_ou_criar_contato`, automático:
 - Por **nome** (`customer_name` em maiúsculas), cache em `conta_azul_contato` (UNIQUE `nome`). Nunca match por CPF.
 - CPF (`customer_cpf`) só é enviado na **criação** do contato; se o CA recusar o doc (400), recria sem doc (comportamento legado).
 
@@ -103,6 +107,15 @@ Ao clicar "Sincronizar Conta Azul" no Dashboard:
 - `ERRO` é re-tentado automaticamente enquanto `tentativas_envio < 5` (`MAX_TENTATIVAS`).
 - Exceção à regra "1 commit por página": **1 commit por chamada ao CA** — efeito externo irreversível; perder o id = duplicar no CA.
 
+### Envio manual e ignorados
+- `POST /sync/bulk` processa só os pagamentos escolhidos, com o mesmo lock, SSE e DRY_RUN. Respeita a data de corte; re-tenta `ERRO` sem limite de tentativas.
+- Order enviada em parte volta a `PENDENTE_ENVIO`; só vira `ENVIADO` quando todos os payments autorizados não ignorados têm receita.
+- `done.pulados`: `[{code, motivo}]` dos escolhidos que não puderam ir.
+- `status_envio = 'IGNORADO'` (só em payments): soft delete, fora das duas fases. Só antes de existir receita; exige sync parado (mesmo lock).
+  Grava mesmo em DRY_RUN e vale para os dois ambientes (a tabela é única).
+- Order com **todos** os payments ignorados não gera receita (não confundir com "order sem payment autorizado").
+- Restaurar → payment em `PENDENTE_ENVIO` e order `ENVIADO` reaberta.
+
 ### Erros
 - `ContaAzulAuthError` (refresh inválido / sem credencial): **aborta** o sync, devolve o item em curso para o estado anterior (não conta como erro), SSE `error: "Reconecte o Conta Azul"`.
 - 401 em chamada de API: invalida cache, renova token, re-tenta 1×.
@@ -154,6 +167,8 @@ backend/app/services/conta_azul/
 ├── test_auth.py
 ├── test_conta_azul_api.py
 ├── test_receitas.py
+├── vinculos.py      # vínculo manual cliente → contato do CA
+├── test_vinculos.py
 ├── test_configuracoes.py
 └── test_conta_azul_sync.py
 backend/app/api/v1/conta_azul.py
@@ -228,6 +243,10 @@ Config por `ContaAzulSettings` (sem `load_dotenv`/`os.getenv` soltos). Logs sem 
 | GET | `/configuracoes` | JWT | `{config, contas, categorias, aviso}`; CA desconectado → `contas: []` + `aviso` |
 | POST | `/configuracoes` | JWT | `{conta_financeira_id, categoria_id}`; categoria desconhecida → 422 |
 | POST | `/sync-categorias` | JWT | `{atualizadas}`; desconectado → 409, erro do CA → 502 |
+| POST | `/sync/bulk` | JWT | `{payment_uids: [1..500]}` → SSE (também no envio individual) |
+| GET | `/contatos?search=` | JWT | mín. 3 letras → `[{id, nome, documento mascarado, email}]`; 409/502 |
+| GET/PUT/DELETE | `/payments/{uid}/contato` | JWT | `{customer_name, customer_email, vinculo}`; PUT `{contato_id, contato_nome}` |
+| POST | `/payments/{uid}/ignorar`, `/payments/{uid}/restaurar` | JWT | 404 inexistente, 409 já enviado ou sync em andamento |
 
 Em `/api/v1/eskolare` (todas com JWT):
 | Método | Rota | Descrição |
@@ -248,6 +267,7 @@ Em `/api/v1/eskolare` (todas com JWT):
 - Frontend nunca chama `api-v2.contaazul.com` (só o redirect de login do OAuth, que é navegação).
 
 ### Telas
+- `pages/Payments.tsx` (`/payments`): seleção + barra de envio (`BulkActionBar`), ações por linha (✏️ 🚀 🗑️/↩️) e `EditPaymentModal`.
 - `pages/Products.tsx` (`/products`): sincronizar, buscar, filtrar Todos/Pendentes/Mapeados; o select de categoria salva na hora.
 - `pages/Settings.tsx` (`/settings`): conta financeira e categoria padrão; "Sincronizar Categorias do CA".
 - `ContaAzulCard`: selo "Conta de teste" / "Produção".

@@ -1,4 +1,4 @@
-export type SyncStatus = 'PENDENTE_ENVIO' | 'ENVIANDO' | 'SINCRONIZADO' | 'ERRO' | 'AGUARDANDO_CONFIRMACAO';
+export type SyncStatus = 'PENDENTE_ENVIO' | 'ENVIANDO' | 'ENVIADO' | 'ERRO' | 'VERIFICAR_MANUAL' | 'IGNORADO';
 
 /** Valores monetários chegam como número (Decimal → JSON) ou string; formatar com toNumber. */
 export type Money = number | string | null;
@@ -54,7 +54,8 @@ export interface EskolarePayment {
   date_paid: string | null; due_date: string | null; late_payment_due_date: string | null;
   date_created: string | null; date_updated: string | null;
   payment_method: { code?: string; name?: string; group?: string; brand?: { name?: string } } | null;
-  status_envio: SyncStatus | null; sincronizado_em: string | null;
+  customer_name: string | null;   // do pedido
+  status_envio: SyncStatus | null; mensagem_erro: string | null; sincronizado_em: string | null;
 }
 
 /** Resposta de GET /api/v1/eskolare/payments */
@@ -100,6 +101,16 @@ export type SyncStreamDone = Extract<SyncStreamEvent, { status: 'done' }>;
 export interface ContaAzulSyncExtras {
   receitas: number; baixas: number; aguardando: number; sem_mapeamento: number;
   verificar_manual: number; dry_run: boolean;
+  pulados: { code: string; motivo: string }[];   // envio manual: escolhidos que não puderam ir
+}
+
+/** GET /api/v1/conta-azul/contatos (documento já mascarado) */
+export interface ContatoContaAzul { id: string; nome: string; documento: string | null; email: string | null; }
+
+/** GET/PUT/DELETE /api/v1/conta-azul/payments/{uid}/contato */
+export interface PaymentContato {
+  customer_name: string | null; customer_email: string | null;
+  vinculo: { id: string; nome: string | null } | null;
 }
 
 /** GET /api/v1/conta-azul/status */

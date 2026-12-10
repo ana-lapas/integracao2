@@ -29,7 +29,7 @@ export function SyncButton<TResult>({ mutation, label, successLabel, progress, c
           background: mutation.isPending ? '#6c757d' : color,
           color: 'white',
           border: 0,
-          borderRadius: 4,
+          borderRadius: 8,
           cursor: mutation.isPending ? 'not-allowed' : 'pointer',
         }}
       >

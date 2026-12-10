@@ -12,15 +12,17 @@ import type { SyncProgress, SyncStreamDone } from '../types';
  *
  * @param endpoint  Ex: '/api/v1/eskolare/sync/customers/stream'
  * @param queriesToInvalidate  Queries refeitas ao concluir (ex: ['customers'])
+ * TBody: corpo JSON do POST, passado em `mutate(body)`. Padrão: sem corpo.
  */
-export function useSyncStreamMutation(endpoint: string, queriesToInvalidate: string[]) {
+export function useSyncStreamMutation<TBody = void>(endpoint: string, queriesToInvalidate: string[]) {
   const qc = useQueryClient();
   const [progress, setProgress] = useState<SyncProgress | null>(null);
   const stream = useEskolareSyncStream(endpoint, setProgress);
 
-  const mutation = useMutation<SyncStreamDone, Error, void>({
-    mutationFn: () => { setProgress(null); return stream.start(); },
-    onSuccess: () => queriesToInvalidate.forEach(q => qc.invalidateQueries({ queryKey: [q] })),
+  const mutation = useMutation<SyncStreamDone, Error, TBody>({
+    mutationFn: (body) => { setProgress(null); return stream.start(body); },
+    // também em erro: um sync interrompido pode ter processado parte dos itens
+    onSettled: () => queriesToInvalidate.forEach(q => qc.invalidateQueries({ queryKey: [q] })),
   });
 
   return { mutation, progress, cancel: stream.cancel };

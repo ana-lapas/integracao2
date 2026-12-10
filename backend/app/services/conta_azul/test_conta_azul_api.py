@@ -74,3 +74,57 @@ def test_disconnect(logado):
     assert resp.status_code == 200 and resp.json() == {"conectado": False}
     with patch.object(api.auth, "desconectar", side_effect=auth.DesconexaoBloqueadaError("não")):
         assert logado.post(f"{BASE}/disconnect").status_code == 403
+
+
+# --- ações por pagamento ---------------------------------------------------------------------
+UID = "11111111-1111-1111-1111-111111111111"
+CONTATO = {"contato_id": "c1", "contato_nome": "Ana"}
+
+
+@pytest.mark.parametrize("metodo,rota", [
+    ("POST", "/sync/bulk"), ("GET", "/contatos?search=ana"), ("GET", f"/payments/{UID}/contato"),
+    ("PUT", f"/payments/{UID}/contato"), ("DELETE", f"/payments/{UID}/contato"),
+    ("POST", f"/payments/{UID}/ignorar"), ("POST", f"/payments/{UID}/restaurar"),
+])
+def test_acoes_exigem_jwt(anonimo, metodo, rota):
+    assert anonimo.request(metodo, BASE + rota).status_code == 401
+
+
+def test_bulk_repassa_os_uids_e_valida_a_lista(logado):
+    with patch.object(api, "sync_conta_azul_stream", return_value=iter(["data: {}\n\n"])) as stream:
+        resp = logado.post(f"{BASE}/sync/bulk", json={"payment_uids": [UID]})
+        assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/event-stream")
+        stream.assert_called_once_with([UID])
+        for lista in ([], ["nao-e-uuid"], [UID] * 501):
+            assert logado.post(f"{BASE}/sync/bulk", json={"payment_uids": lista}).status_code == 422
+    stream.assert_called_once()
+
+
+@pytest.mark.parametrize("erro,status", [
+    (None, 200), (auth.ContaAzulAuthError("x"), 409), (api.ContaAzulApiError(500, "x", "s"), 502),
+])
+def test_buscar_contatos(logado, erro, status):
+    with patch.object(api.vinculos, "buscar_contatos_ca", return_value=[], side_effect=erro):
+        assert logado.get(f"{BASE}/contatos", params={"search": "ana"}).status_code == status
+
+
+def test_busca_curta_nao_chama_o_ca(logado):
+    with patch.object(api.vinculos, "buscar_contatos_ca") as busca:
+        assert logado.get(f"{BASE}/contatos", params={"search": "an"}).status_code == 422
+    busca.assert_not_called()
+
+
+def test_salvar_contato(logado):
+    with patch.object(api.vinculos, "salvar_vinculo", return_value={"vinculo": None}) as salvar:
+        assert logado.put(f"{BASE}/payments/{UID}/contato", json=CONTATO).status_code == 200
+    salvar.assert_called_once_with(UID, "c1", "Ana")
+
+
+@pytest.mark.parametrize("erro,status", [
+    (None, 200), (api.vinculos.PagamentoNaoEncontradoError("x"), 404),
+    (api.AcaoInvalidaError("x"), 409), (api.SyncEmAndamentoError("x"), 409),
+])
+def test_ignorar_e_restaurar(logado, erro, status):
+    for nome, rota in (("ignorar_payment", "ignorar"), ("restaurar_payment", "restaurar")):
+        with patch.object(api, nome, side_effect=erro):
+            assert logado.post(f"{BASE}/payments/{UID}/{rota}").status_code == status

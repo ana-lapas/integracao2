@@ -11,7 +11,7 @@ import type { SyncProgress, SyncStreamDone, SyncStreamEvent } from '../types';
  * Usa `fetch` (não axios) porque precisa ler o ReadableStream incrementalmente;
  * EventSource não serve: não suporta POST nem header Authorization.
  *
- * `start()` retorna uma Promise que resolve com o evento `done` e rejeita em
+ * `start(body?)` envia `body` como JSON (se houver) e retorna uma Promise que resolve com o evento `done` e rejeita em
  * erro HTTP/rede ou evento `error` — dá para usar direto como `mutationFn`.
  *
  * @param endpoint    Ex: '/api/v1/eskolare/sync/customers/stream'
@@ -28,7 +28,7 @@ export function useEskolareSyncStream(
   // Cancela o stream se o componente desmontar no meio do sync
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  async function start(): Promise<SyncStreamDone> {
+  async function start(body?: unknown): Promise<SyncStreamDone> {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -44,7 +44,11 @@ export function useEskolareSyncStream(
     try {
       response = await fetch(`${ENV.API_URL}${endpoint}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${session.access_token}`, Accept: 'text/event-stream', 'X-Request-ID': rid },
+        headers: {
+          Authorization: `Bearer ${session.access_token}`, Accept: 'text/event-stream', 'X-Request-ID': rid,
+          ...(body !== undefined && { 'Content-Type': 'application/json' }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
       });
     } catch (e) {

@@ -152,7 +152,9 @@ _COLUNAS_LISTA = """
     interest_rate, monthly_interest_rate, late_payment_fine,
     installments, installment_amount, captured_amount, refunded_amount,
     date_paid, due_date, late_payment_due_date, date_created, date_updated,
-    payment_method, status_envio, sincronizado_em
+    payment_method, status_envio, mensagem_erro, sincronizado_em,
+    (SELECT o.customer_name FROM public.eskolare_orders o
+     WHERE o.eskolare_uid = eskolare_payments.order_uid) AS customer_name
 """
 
 
@@ -168,13 +170,15 @@ def listar_payments(
     search: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    ignorados: bool = False,
 ) -> dict:
-    """Lista paginada + resumo para os cards.
+    """Lista paginada + resumo para os cards. `ignorados`: False oculta, True mostra só eles.
 
     Retorna {"total", "items", "resumo": {"total", "por_status", "ultima_sync"}}.
     `resumo` ignora os filtros. SQL 100% parametrizado.
     """
-    where, params = [], {"limit": limit, "offset": offset}
+    where = [f"status_envio IS {'NOT ' if ignorados else ''}DISTINCT FROM 'IGNORADO'"]
+    params = {"limit": limit, "offset": offset}
     if status:
         where.append("status = ANY(:status)"); params["status"] = list(status)
     if order_number:
@@ -186,7 +190,7 @@ def listar_payments(
         where.append("date_paid >= :df"); params["df"] = date_from
     if date_to:   # inclusivo: até o fim do dia
         where.append("date_paid < :dt"); params["dt"] = date_to + timedelta(days=1)
-    filtro = f"WHERE {' AND '.join(where)}" if where else ""
+    filtro = f"WHERE {' AND '.join(where)}"
 
     with SessionLocal() as session:
         total = session.execute(

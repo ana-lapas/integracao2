@@ -231,3 +231,7 @@ Tarefas
 □ Testes: test_payment_sync.py + test_payments.py
 □ Testar via curl: curl -N -X POST .../sync/payments/stream
 □ Verificar: SELECT COUNT(*) FROM eskolare_payments = count da API; WHERE order_uid IS NULL → 0
+
+## Ações de envio ao Conta Azul (2026-12-10)
+- `GET /payments` traz também `customer_name` (do pedido) e `mensagem_erro`. Pagamentos `IGNORADO` ficam ocultos; `?ignorados=true` mostra só eles.
+- Envio em massa/individual, ignorar/restaurar e vínculo de contato: ver `SPEC_CONTA_AZUL.md`.

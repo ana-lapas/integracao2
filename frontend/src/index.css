@@ -1,0 +1,9 @@
+/* Tailwind SEM o preflight (reset global): as telas ainda com estilo inline continuam iguais. */
+@layer theme, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* Mesma fonte das telas com estilo inline */
+@theme {
+  --font-sans: system-ui, sans-serif;
+}

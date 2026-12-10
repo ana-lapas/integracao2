@@ -106,10 +106,11 @@ def list_payments(
     search: str | None = Query(None, max_length=100),
     date_from: date | None = None,                          # filtra date_paid
     date_to: date | None = None,
+    ignorados: bool = False,                                # True = só os ignorados (soft delete)
 ):
     """Lista payments sincronizados (paginado + filtros) e o resumo para os cards."""
     return listar_payments(limit=limit, offset=offset, status=status, order_number=order_number,
-                           search=search, date_from=date_from, date_to=date_to)
+                           search=search, date_from=date_from, date_to=date_to, ignorados=ignorados)
 
 
 @router.post("/sync/payments")

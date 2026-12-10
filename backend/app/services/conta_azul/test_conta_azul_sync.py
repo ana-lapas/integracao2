@@ -50,6 +50,7 @@ def base():
          patch.object(sync, "_carregar_orders", side_effect=lambda corte: copy.deepcopy(ORDERS)), \
          patch.object(sync, "_payments_por_order", side_effect=lambda uids: copy.deepcopy(PAYMENTS)), \
          patch.object(sync, "obter_configuracao_atual", return_value={"conta_financeira": "conta", "categoria": "pad"}), \
+         patch.object(sync.vinculos, "carregar_vinculos", return_value={}), \
          patch.object(sync.categorias, "carregar_mapa_categorias",
                       return_value={"uid": {}, "titulo": {"Material": "cat"}}):
         yield
@@ -198,9 +199,169 @@ def test_produto_nao_mapeado_usa_categoria_padrao(real):
     assert done["sem_mapeamento"] == 2
 
 
+# --- vínculo de contato ------------------------------------------------------------------
+def test_vinculo_manual_tem_prioridade_sobre_o_automatico(real):
+    orders = copy.deepcopy(ORDERS)
+    orders[0]["customer_email"] = "Ana@X.com "
+    orders[1]["customer_email"] = "outra@x.com"          # mesmo nome, outra pessoa
+    with patch.object(sync, "_carregar_orders", return_value=orders), \
+         patch.object(sync.vinculos, "carregar_vinculos", return_value={"ana@x.com": "contato-manual"}):
+        list(sync._sync_eventos())
+    usados = {c.kwargs["descricao"].rsplit("ESK-", 1)[1][:-1]: c.kwargs["id_cliente"]
+              for c in real["criar"].call_args_list}
+    assert usados == {"ORD-1": "contato-manual", "ORD-2": "contato-manual", "200-01": "cli"}
+
+
+# --- envio manual (bulk) -------------------------------------------------------------------
+def _linha(uid="p1", **kw):
+    return {"eskolare_uid": uid, "code": f"C-{uid}", "status": "authorized", "status_envio": "PENDENTE_ENVIO",
+            "order_uid": "o1", "order_status": "invoiced", "order_envio": "PENDENTE_ENVIO", "no_corte": True, **kw}
+
+
+def _bulk(uids, payments=PAYMENTS, orders=None, pulados=()):
+    """Roda o envio manual com a classificação já resolvida."""
+    with patch.object(sync, "_classificar_selecionados", return_value=([_linha(u) for u in uids], list(pulados))), \
+         patch.object(sync, "_carregar_orders_por_uid", return_value=copy.deepcopy(orders or ORDERS[:1])), \
+         patch.object(sync, "_carregar_orders", side_effect=AssertionError("bulk não carrega tudo")), \
+         patch.object(sync, "_payments_por_order", return_value=copy.deepcopy(payments)):
+        return list(sync._sync_eventos(uids))[-1]
+
+
+def test_bulk_envia_so_o_selecionado_e_mantem_a_order_aberta(real):
+    done = _bulk(["p1"], pulados=[{"code": "X", "motivo": "ignorado"}])
+    assert done["receitas"] == 1 and done["baixas"] == 1
+    assert done["pulados"] == [{"code": "X", "motivo": "ignorado"}]
+    assert {e["payment_uid"] for e in real["db"]["o1"]} == {"p1"}
+    assert real["marcas"][1] == ("order", "o1", "PENDENTE_ENVIO", -1)     # p2 continua disponível
+    assert ("order", "o1", "ENVIADO", 0) not in real["marcas"]
+    assert ("payment", "p1", "ENVIADO", 0) in real["marcas"]
+
+
+def test_bulk_com_todos_os_payments_fecha_a_order(real):
+    assert _bulk(["p1", "p2"])["receitas"] == 2
+    assert ("order", "o1", "ENVIADO", 0) in real["marcas"]
+
+
+def test_bulk_com_o_outro_payment_ignorado_fecha_a_order(real):
+    pags = copy.deepcopy(PAYMENTS)
+    pags["o1"][1]["status_envio"] = "IGNORADO"
+    _bulk(["p1"], payments=pags)
+    assert ("order", "o1", "ENVIADO", 0) in real["marcas"]
+
+
+def test_bulk_nao_recria_receita_existente(real):
+    orders = copy.deepcopy(ORDERS[:1])
+    orders[0]["conta_azul_parcelas"] = [{"payment_uid": "p1", "baixa_id": None}]
+    assert _bulk(["p1"], orders=orders)["receitas"] == 0
+    real["criar"].assert_not_called()
+    assert not any(m[0] == "order" for m in real["marcas"])
+
+
+def test_bulk_dry_run_nao_grava(base):
+    with patch.object(sync, "get_settings", return_value=_settings(True)), \
+         patch.object(ca, "get_settings", return_value=_settings(True)), \
+         patch.object(ca, "obter_ou_criar_contato", return_value="c"), \
+         patch.object(ca, "_request", side_effect=AssertionError("HTTP no DRY_RUN")), \
+         patch.object(sync, "SessionLocal") as sessao:
+        done = _bulk(["p2"])
+    assert done["dry_run"] and done["receitas"] == 1 and done["baixas"] == 6
+    sessao.assert_not_called()
+
+
+@pytest.mark.parametrize("campos,trecho", [
+    ({}, None),
+    ({"status_envio": "ERRO"}, None),                       # re-tenta, sem limite de tentativas
+    ({"status_envio": "IGNORADO"}, "ignorado"),
+    ({"status_envio": "ENVIADO"}, "já enviado"),
+    ({"status": "waiting"}, "não autorizado"),
+    ({"order_uid": None, "order_status": None}, "não sincronizado"),
+    ({"order_status": "canceled"}, "não faturado"),
+    ({"no_corte": False}, "data de corte"),
+    ({"order_envio": "VERIFICAR_MANUAL"}, "verificação manual"),
+])
+def test_motivo_pulado(campos, trecho):
+    motivo = sync._motivo_pulado(_linha(**campos))
+    assert motivo is None if trecho is None else trecho in motivo
+
+
+def test_classificar_informa_uid_inexistente():
+    with patch.object(sync, "SessionLocal") as sl:
+        sl.return_value.__enter__.return_value.execute.return_value.mappings.return_value = [
+            _linha("p1"), _linha("p2", status="waiting")]
+        aptos, pulados = sync._classificar_selecionados(["p1", "p2", "p9"], date(2020, 1, 1))
+    assert [a["eskolare_uid"] for a in aptos] == ["p1"]
+    assert pulados == [{"code": "C-p2", "motivo": "pagamento não autorizado"}, {"code": "p9", "motivo": "não encontrado"}]
+
+
+# --- ignorados --------------------------------------------------------------------------------
+def test_order_com_todos_os_payments_ignorados_nao_gera_receita(real):
+    """Não pode cair na regra 'order sem payment', que criaria uma receita com o total."""
+    pags = copy.deepcopy(PAYMENTS)
+    for p in pags["o1"]:
+        p["status_envio"] = "IGNORADO"
+    with patch.object(sync, "_payments_por_order", return_value=pags):
+        done = list(sync._sync_eventos())[-1]
+    assert done["receitas"] == 1 and real["db"]["o1"] == []          # só a 200-01
+    assert not any(m[1] == "o1" for m in real["marcas"])
+
+
+def test_payment_ignorado_fica_fora_do_sync_geral(real):
+    pags = copy.deepcopy(PAYMENTS)
+    pags["o1"][1]["status_envio"] = "IGNORADO"
+    with patch.object(sync, "_payments_por_order", return_value=pags):
+        list(sync._sync_eventos())
+    assert {e["payment_uid"] for e in real["db"]["o1"]} == {"p1"}
+
+
+def _sessao_acao(sl, lock=True, status="PENDENTE_ENVIO", rowcount=1):
+    s = sl.return_value.__enter__.return_value
+    s.execute.return_value.scalar.return_value = lock
+    s.execute.return_value.first.return_value = SimpleNamespace(status_envio=status) if status else None
+    s.execute.return_value.rowcount = rowcount
+    return s
+
+
+@pytest.mark.parametrize("acao", [sync.ignorar_payment, sync.restaurar_payment])
+def test_ignorar_e_restaurar_esperam_o_sync_terminar(acao):
+    with patch.object(sync, "SessionLocal") as sl:
+        s = _sessao_acao(sl, lock=False)
+        with pytest.raises(sync.SyncEmAndamentoError):
+            acao("u")
+    s.commit.assert_not_called()
+
+
+def test_ignorar_grava_e_recusa_o_que_ja_foi_enviado():
+    with patch.object(sync, "SessionLocal") as sl:
+        s = _sessao_acao(sl)
+        sync.ignorar_payment("u")
+        s.commit.assert_called_once()
+    with patch.object(sync, "SessionLocal") as sl:
+        s = _sessao_acao(sl, status="ENVIADO", rowcount=0)
+        with pytest.raises(sync.AcaoInvalidaError):
+            sync.ignorar_payment("u")
+        s.commit.assert_not_called()
+    with patch.object(sync, "SessionLocal") as sl:
+        _sessao_acao(sl, status=None)
+        with pytest.raises(sync.vinculos.PagamentoNaoEncontradoError):
+            sync.ignorar_payment("u")
+
+
+def test_restaurar_reabre_a_order():
+    with patch.object(sync, "SessionLocal") as sl:
+        s = _sessao_acao(sl, status="IGNORADO")
+        sync.restaurar_payment("u")
+    sqls = " ".join(str(c.args[0]) for c in s.execute.call_args_list)
+    assert "UPDATE public.eskolare_orders" in sqls and "UPDATE public.eskolare_payments" in sqls
+    s.commit.assert_called_once()
+    with patch.object(sync, "SessionLocal") as sl:
+        _sessao_acao(sl, status="PENDENTE_ENVIO")
+        with pytest.raises(sync.AcaoInvalidaError):
+            sync.restaurar_payment("u")
+
+
 def test_fluxo_nao_toca_tabelas_do_sophia():
     pasta = Path(inspect.getfile(sync)).parent
-    for nome in ("sync.py", "receitas.py", "auth.py", "categorias.py", "configuracoes.py"):
+    for nome in ("sync.py", "receitas.py", "auth.py", "categorias.py", "configuracoes.py", "vinculos.py"):
         codigo = (pasta / nome).read_text(encoding="utf-8")
         assert "payment_match" not in codigo and "sophia_lancamento" not in codigo, nome
     for nome in ("sync.py", "receitas.py", "categorias.py"):   # categoria não vem mais do mapeamento do Sophia

@@ -141,3 +141,12 @@ def test_listar_payments_parametriza_filtros():
     assert params["dt"] == date(2026, 9, 1)                  # date_to inclusivo
     assert "date_paid" in sql_count.text
     assert r["resumo"]["por_status"] == {"authorized": 548}
+    assert "status_envio IS DISTINCT FROM 'IGNORADO'" in sql_count.text      # ocultos por padrão
+
+
+def test_listar_payments_so_ignorados():
+    with patch.object(payments, "SessionLocal") as MockSession:
+        sess = _sessao_mock(MockSession)
+        sess.execute.return_value.all.return_value = []
+        payments.listar_payments(50, 0, ignorados=True)
+    assert "status_envio IS NOT DISTINCT FROM 'IGNORADO'" in sess.execute.call_args_list[0].args[0].text

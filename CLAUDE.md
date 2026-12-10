@@ -60,6 +60,7 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 - [x] Ambientes do CA (`CONTA_AZUL_ENV`): credencial e tabelas `_dev` isoladas da produção
 - [x] Produtos (`/products`): sync + mapeamento produto → categoria do CA
 - [x] Configurações (`/settings`): conta e categoria padrão, sync de categorias
+- [x] Pagamentos: envio em massa/individual, ignorar/restaurar e vínculo manual de contato
 - [ ] Verificação: sync real no CA (dry-run e depois real)
 
 ### 📋 Pendente
@@ -121,12 +122,15 @@ backend/app/
 - **`eskolare_orders`**: `customer_uid` fica NULL (API não retorna). Aluno fica em `groups` (JSONB).
 - **`eskolare_payments`**: `order_uid` linkado via `order_number`. Cartão (`funding_instrument`) NUNCA é salvo.
 - **Separação Sophia vs Eskolare**: A tabela `payment_match` e `sophia_lancamento` são do fluxo Sophia. O sync do CA para o Eskolare lê **apenas** `eskolare_orders` e `eskolare_payments`. Não misturar as queries.
-- **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias` e `eskolare_products`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
+- **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products` e `eskolare_customer_contato_ca`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
 - **Categoria no CA**: vem de `eskolare_products` (uid → título → padrão), nunca do mapeamento do Sophia.
+- **Contato no CA**: vínculo manual (`eskolare_customer_contato_ca`) primeiro; sem vínculo, match automático por nome.
+- **`status_envio = 'IGNORADO'`**: nunca enviar. Order com todos os payments ignorados não gera receita.
 - **Conta Azul `DRY_RUN`**: Se `CONTA_AZUL_DRY_RUN=true`, as funções de `criar_evento_financeiro` e `realizar_baixa` apenas logam o payload e retornam um ID falso, sem chamar a API.
 
 ### Frontend
 - Frontend **só** chama FastAPI. Nunca `api.eskolare.com` nem `api-v2.contaazul.com`
+- **Estilo**: Tailwind v4 **sem preflight**; classes comuns em `lib/estilos.ts` e componentes em `components/ui.tsx`. Telas antigas ainda usam estilo inline.
 - React usa `invalidateQueries` (não `st.rerun()`)
 - **Nunca** rebuildar frontend para trocar `VITE_*` — `entrypoint.sh` gera `env-config.js` em runtime
 

@@ -41,6 +41,7 @@ def get_settings() -> ContaAzulSettings:
 # Tabelas cujos UUIDs pertencem a UMA conta do CA: cada ambiente tem a sua cópia
 _TABELAS_POR_AMBIENTE = frozenset({
     "conta_azul_config", "conta_azul_contato", "mapeamento_categorias", "eskolare_products",
+    "eskolare_customer_contato_ca",
 })
 
 
