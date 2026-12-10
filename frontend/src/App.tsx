@@ -5,6 +5,7 @@ import { useAuth } from './hooks/useAuth';
 import { LoginPage } from './pages/Login';
 import { DashboardPage } from './pages/Dashboard';
 import { CustomersPage } from './pages/Customers';
+import { IdentitiesPage } from './pages/Identities';
 import { OrdersPage } from './pages/Orders';
 import { PaymentsPage } from './pages/Payments';
 import { ProductsPage } from './pages/Products';
@@ -32,6 +33,7 @@ export default function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
           <Route path="/customers" element={<ProtectedRoute><CustomersPage /></ProtectedRoute>} />
+          <Route path="/identities" element={<ProtectedRoute><IdentitiesPage /></ProtectedRoute>} />
           <Route path="/orders" element={<ProtectedRoute><OrdersPage /></ProtectedRoute>} />
           <Route path="/payments" element={<ProtectedRoute><PaymentsPage /></ProtectedRoute>} />
           <Route path="/products" element={<ProtectedRoute><ProductsPage /></ProtectedRoute>} />

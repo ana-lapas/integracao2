@@ -7,7 +7,7 @@ import { AcoesLinha } from '../components/AcoesLinha';
 import { BarraFiltros, CampoBusca, CampoFiltro, Periodo } from '../components/BarraFiltros';
 import { SyncEskolare } from '../components/BotoesSync';
 import { BulkActionBar } from '../components/BulkActionBar';
-import { EditContatoModal } from '../components/EditContatoModal';
+import { IdentidadeModal } from '../components/IdentidadeModal';
 import { OrderDetails, StatusBadge } from '../components/OrderDetails';
 import { Cabecalho, CardResumo, Chip, EnvioBadge, Paginacao } from '../components/ui';
 import { useEnvioContaAzul } from '../hooks/useEnvioContaAzul';
@@ -147,7 +147,7 @@ export function OrdersPage() {
 
       <BulkActionBar envio={envio} />
       {aberto && <OrderDetails order={aberto} onClose={() => setAberto(null)} />}
-      {editando && <EditContatoModal alvo={{ origem: 'orders', uid: editando }} onClose={() => setEditando(null)} />}
+      {editando && <IdentidadeModal alvo={{ origem: 'orders', uid: editando }} onClose={() => setEditando(null)} />}
     </div>
   );
 }

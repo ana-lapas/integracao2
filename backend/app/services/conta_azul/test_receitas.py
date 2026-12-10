@@ -113,6 +113,7 @@ def _criar(parcelas):
         data_competencia=date(2026, 1, 15), valor=Decimal("94.80"), descricao="DESC [Ref: ESK-ORD-1]",
         desc_parcela="DESC", observacao="Eskolare 1-01", id_cliente="cli", conta_id="conta",
         categoria_id="cat", parcelas=parcelas, metodo="CARTAO_CREDITO",
+        referencia="ESK-ORD-1",
     )
 
 
@@ -126,7 +127,7 @@ def test_criar_evento_um_post_com_n_parcelas(http):
     assert req.method == "POST" and req.url.path == "/v1/financeiro/contas-a-receber"
     assert req.headers["Authorization"] == "Bearer tok"
     body = json.loads(req.content)
-    assert body["valor"] == 94.8
+    assert body["valor"] == 94.8 and body["referencia_externa"] == "ESK-ORD-1"
     assert body["rateio"] == [{"id_categoria": "cat", "valor": 94.8}]
     itens = body["condicao_pagamento"]["parcelas"]
     assert [i["descricao"] for i in itens] == ["Parcela 1/3 - DESC", "Parcela 2/3 - DESC", "Parcela 3/3 - DESC"]
@@ -183,23 +184,23 @@ def test_request_erro_persistente_grava_log(http):
 
 
 # --- baixa ---------------------------------------------------------------------------------------
-def test_realizar_baixa_novo_endpoint(http):
+def test_realizar_baixa(http):
     http["respostas"].append(httpx.Response(201, json={"id": "b1"}))
     r = ca.realizar_baixa(id_parcela="p1", data_pagamento=date(2026, 1, 15), valor=Decimal("31.62"),
                           metodo="CARTAO_CREDITO", conta_id="conta", observacao="Eskolare ORD-1 (Visa)")
     assert r == "b1"
     (req,) = http["chamadas"]
-    assert req.url.path == "/v1/financeiro/baixas"
+    assert req.method == "POST" and req.url.path == "/v1/financeiro/eventos-financeiros/parcelas/p1/baixa"
     body = json.loads(req.content)
-    assert body["id_parcela"] == "p1" and body["data_pagamento"] == "2026-01-15"
+    assert body["data_pagamento"] == "2026-01-15"
     assert body["composicao_valor"]["valor_bruto"] == 31.62
     assert body["metodo_pagamento"] == "CARTAO_CREDITO"
 
 
 def test_buscar_baixa_existente(http):
-    http["respostas"].append(httpx.Response(200, json={"itens": [{"id": "b9"}]}))
+    http["respostas"].append(httpx.Response(200, json=[{"id": "b9"}]))
     assert ca.buscar_baixa("p1") == "b9"
-    assert http["chamadas"][0].url.params["id_parcela"] == "p1"
+    assert http["chamadas"][0].url.path == "/v1/financeiro/eventos-financeiros/parcelas/p1/baixa"
 
 
 def test_buscar_baixa_404_e_none(http):
@@ -207,17 +208,66 @@ def test_buscar_baixa_404_e_none(http):
     assert ca.buscar_baixa("p1") is None
 
 
-# --- contato -------------------------------------------------------------------------------------
-def test_contato_recria_sem_documento_quando_ca_recusa(http):
-    sessao = MagicMock()
-    sessao.__enter__.return_value.execute.return_value.first.return_value = None   # cache vazio
+# --- POST nunca é repetido às cegas ----------------------------------------------------------------
+PARCELAS_1 = ca.montar_parcelas(Decimal("94.80"), 1, None, date(2026, 1, 15))
+
+
+@pytest.mark.parametrize("falha", [httpx.Response(500), httpx.Response(502), httpx.Response(504), "timeout"])
+def test_post_com_resultado_incerto_nao_repete(http, falha):
+    def estourar(req):
+        raise httpx.ReadTimeout("x", request=req)
+    http["respostas"].append(estourar if falha == "timeout" else falha)
+    with pytest.raises(ca.ResultadoIncertoError):
+        _criar(PARCELAS_1)
+    assert len(http["chamadas"]) == 1
+
+
+def test_post_repete_quando_o_ca_nao_processou(http):
+    def recusar(req):
+        raise httpx.ConnectError("x", request=req)
+    http["respostas"] += [httpx.Response(429, headers={"Retry-After": "7"}), recusar,
+                          httpx.Response(201, json={"id": "ev", "condicao_pagamento": {"parcelas": [{"id": "p"}]}})]
+    assert _criar(PARCELAS_1) == ("ev", ["p"])
+    assert 7.0 in [c.args[0] for c in ca.time.sleep.call_args_list]
+
+
+def test_ritmo_fica_abaixo_do_limite_do_ca():
+    assert 1 / ca.INTERVALO_MIN < 10 and 60 / ca.INTERVALO_MIN <= 600
+
+
+# --- recuperação ------------------------------------------------------------------------------------
+def test_recuperar_confere_a_referencia_de_cada_candidata(http):
     http["respostas"] += [
-        httpx.Response(200, json={"items": [{"id": "outro", "nome": "MARIA SILVA SANTOS"}]}),   # não é idêntico
-        httpx.Response(400, json={"erro": "CPF inválido"}),
-        httpx.Response(201, json={"id": "novo"}),
+        httpx.Response(200, json={"itens": [{"id": "x1"}, {"id": "y1"}]}),            # 2 payments do mesmo pedido
+        httpx.Response(200, json={"evento": {"id": "evX", "codigo_referencia": "ESK-OUTRO"}}),
+        httpx.Response(200, json={"evento": {"id": "evY", "codigo_referencia": "ESK-ORD-1"}}),
+        httpx.Response(200, json=[{"id": "y2", "indice": 2}, {"id": "y1", "indice": 1}]),
     ]
-    with patch.object(ca, "SessionLocal", return_value=sessao):
-        assert ca.obter_ou_criar_contato("Maria Silva", "123.456.789-09") == "novo"
-    posts = [json.loads(r.content) for r in http["chamadas"] if r.method == "POST"]
-    assert posts[0]["cpf"] == "123.456.789-09"
-    assert "cpf" not in posts[1] and posts[1]["nome"] == "MARIA SILVA"
+    parcelas = ca.montar_parcelas(Decimal("10"), 2, None, date(2026, 1, 15))
+    assert ca.recuperar_receita("ESK-ORD-1", "1-01", parcelas) == ("evY", ["y1", "y2"])
+    busca = http["chamadas"][0].url.params
+    assert busca["descricao"] == "1-01" and busca["data_vencimento_de"] == busca["data_vencimento_ate"] == "2026-01-15"
+    assert "referencia_externa" not in busca           # o CA ignora este filtro
+
+
+def test_recuperar_sem_correspondencia(http):
+    http["respostas"] += [httpx.Response(200, json={"itens": [{"id": "x1"}]}),
+                          httpx.Response(200, json={"evento": {"id": "evX", "codigo_referencia": "ESK-OUTRO"}})]
+    assert ca.recuperar_receita("ESK-ORD-1", "1-01", PARCELAS_1) is None
+
+
+def test_recuperar_com_numero_de_parcelas_errado_para(http):
+    http["respostas"] += [httpx.Response(200, json={"itens": [{"id": "x1"}]}),
+                          httpx.Response(200, json={"evento": {"id": "ev", "codigo_referencia": "ESK-ORD-1"}}),
+                          httpx.Response(200, json=[{"id": "a"}, {"id": "b"}])]
+    with pytest.raises(ca.RespostaIncompletaError):
+        ca.recuperar_receita("ESK-ORD-1", "1-01", PARCELAS_1)
+
+
+def test_baixa_sem_id_consulta_em_vez_de_inventar(http):
+    kw = dict(id_parcela="p1", data_pagamento=date(2026, 1, 15), valor=Decimal("1"), metodo=None, conta_id="c", observacao="")
+    http["respostas"] += [httpx.Response(200), httpx.Response(200, json=[{"id": "b7"}])]
+    assert ca.realizar_baixa(**kw) == "b7"
+    http["respostas"] += [httpx.Response(200), httpx.Response(200, json=[])]
+    with pytest.raises(ca.ResultadoIncertoError):
+        ca.realizar_baixa(**kw)

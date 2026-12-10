@@ -1,7 +1,7 @@
 import { CircleCheck, CircleX, Link2, Unplug } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge, Botao, SeloSimulacao } from './ui';
-import { useConectarContaAzul, useContaAzulStatus, useDesconectarContaAzul } from '../hooks/useContaAzulStatus';
+import { useConectarContaAzul, useContaAzulStatus, useDesconectarContaAzul, useEmpresaContaAzul } from '../hooks/useContaAzulStatus';
 import { mensagemErro } from '../lib/apiError';
 import { ui } from '../lib/estilos';
 import { fmtData } from '../lib/orderStatus';
@@ -11,6 +11,7 @@ export function ConexaoContaAzul() {
   const status = useContaAzulStatus();
   const conectar = useConectarContaAzul();
   const desconectar = useDesconectarContaAzul();
+  const empresa = useEmpresaContaAzul().data;
   const s = status.data;
   const producao = s?.ambiente === 'production';
   const ocupado = conectar.isPending || desconectar.isPending;
@@ -40,7 +41,7 @@ export function ConexaoContaAzul() {
           <span className="inline-flex items-center gap-2 text-sm font-medium"
             title={s.conectado ? `Token até ${fmtData(s.expira_em)} (renovado automaticamente)` : undefined}>
             {s.conectado
-              ? <><CircleCheck size={18} className="text-emerald-600" aria-hidden />Conectado ao Conta Azul</>
+              ? <><CircleCheck size={18} className="text-emerald-600" aria-hidden />Conectado ao Conta Azul{empresa && `: ${empresa.nome}`}</>
               : <><CircleX size={18} className="text-red-500" aria-hidden />Desconectado</>}
           </span>
           {/* Produção não desconecta (credencial compartilhada com o Streamlit): só refaz o login */}

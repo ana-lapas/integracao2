@@ -85,7 +85,7 @@ export interface EskolareCustomer {
   sophia: { nome: string | null; por: 'nome' | 'email' } | null;   // existe em student_responsible
   conta_azul: { nome: string } | null;                          // existe em conta_azul_contato
   origem: OrigemCliente;
-  contato_ca: { nome: string | null; origem: 'manual' | 'automatico' } | null;   // o que o envio vai usar
+  contato_ca: { nome: string | null; vinculado: boolean } | null;   // null = identidade não confirmada
 }
 
 export type OrigemCliente = 'sophia_conta_azul' | 'sophia' | 'conta_azul' | 'eskolare';
@@ -94,7 +94,7 @@ export type OrigemCliente = 'sophia_conta_azul' | 'sophia' | 'conta_azul' | 'esk
 export interface CustomersPage {
   total: number;
   items: EskolareCustomer[];
-  resumo: { total: number; por_origem: Partial<Record<OrigemCliente, number>>; vinculados: number };
+  resumo: { total: number; por_origem: Partial<Record<OrigemCliente, number>>; confirmados: number };
 }
 
 /** Progresso exibido em <Progresso> */
@@ -113,17 +113,47 @@ export type SyncStreamDone = Extract<SyncStreamEvent, { status: 'done' }>;
 /** Campos extras do `done` do sync Conta Azul (ver SPEC_CONTA_AZUL.md) */
 export interface ContaAzulSyncExtras {
   receitas: number; baixas: number; aguardando: number; sem_mapeamento: number;
-  verificar_manual: number; dry_run: boolean;
+  verificar_manual: number; dry_run: boolean; aguardando_identidade: number;
   pulados: { code: string; motivo: string }[];   // envio manual: escolhidos que não puderam ir
 }
 
-/** GET /api/v1/conta-azul/contatos (documento já mascarado) */
-export interface ContatoContaAzul { id: string; nome: string; documento: string | null; email: string | null; }
+/** Contato do Conta Azul. `motivos`/`cpf_diferente` só nas sugestões de uma pessoa. */
+export interface ContatoContaAzul {
+  id: string; nome: string; cpf: string | null; emails: string[]; ativo: boolean;
+  motivos?: MotivoSemelhanca[]; cpf_diferente?: boolean;
+}
 
-/** GET/PUT/DELETE /api/v1/conta-azul/{payments|orders|customers}/{uid}/contato */
-export interface ContatoVinculado {
-  customer_name: string | null; customer_email: string | null;
-  vinculo: { id: string; nome: string | null } | null;
+export type MotivoSemelhanca =
+  'cpf_igual' | 'nome_igual' | 'nome_parecido' | 'email_igual' | 'email_parecido' | 'mesma_identidade';
+export type SituacaoIdentidade = 'cpf_diferente' | 'analisar' | 'cpf_igual' | 'sem_semelhantes' | 'confirmada';
+export type NomePadrao = 'sophia' | 'eskolare';
+
+/** Um cadastro da Eskolare ou do Sophia. */
+export interface RegistroPessoa {
+  origem: NomePadrao; chave: string; nomes: string[]; cpfs: string[]; emails: string[]; alunos: string[]; tem_pedido: boolean;
+  marcado: boolean; motivos: MotivoSemelhanca[]; cpf_diferente: boolean;
+  identidade: { id: string; nome: string } | null;   // já pertence a outra identidade confirmada
+}
+
+export interface EscolhaContato { modo: 'auto' | 'usar' | 'criar'; id: string | null; nome: string | null; }
+
+/** Pessoa com os registros marcados e as sugestões. Só vira identidade quando o usuário confirma. */
+export interface Pessoa {
+  base: string; situacao: SituacaoIdentidade; registros: RegistroPessoa[];
+  nome: string | null; cpf: string | null; tem_pedido: boolean; contato: EscolhaContato;
+  identidade: { id: string; confirmado_por: string | null; atualizado_em: string } | null;
+}
+
+/** GET /api/v1/identidades */
+export interface IdentidadesPage {
+  total: number; items: Pessoa[]; nome_padrao: NomePadrao;
+  resumo: { total: number; por_situacao: Partial<Record<SituacaoIdentidade, number>> };
+}
+
+/** Item de POST /api/v1/identidades */
+export interface IdentidadeIn {
+  id: string | null; membros: { origem: NomePadrao; chave: string }[];
+  nome: string; cpf: string | null; cpf_confirmado: boolean; contato: EscolhaContato;
 }
 
 /** GET /api/v1/conta-azul/status */
@@ -139,6 +169,7 @@ export interface ContaAzulStatus {
   enviados: { receitas: number; baixas: number };
   erros: { receitas: number; baixas: number };
   verificar_manual: number;
+  aguardando_identidade: number;   // pedidos parados até confirmar a identidade do cliente
 }
 
 /** Opção de select vinda do Conta Azul (categoria ou conta financeira) */

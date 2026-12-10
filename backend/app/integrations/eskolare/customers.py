@@ -109,7 +109,7 @@ def listar_customers(limit: int, offset: int, status: str | None = None,
                      search: str | None = None, origem: str | None = None) -> dict:
     """Customers + em quais sistemas cada um existe (ver conferencia.py).
 
-    Retorna {"total", "items", "resumo": {"total", "por_origem", "vinculados"}}. `resumo`
+    Retorna {"total", "items", "resumo": {"total", "por_origem", "confirmados"}}. `resumo`
     ignora os filtros. Filtra e pagina em memória: a origem é calculada por nome
     normalizado (o banco não tem `unaccent`) e são só algumas centenas de linhas.
     """
@@ -131,7 +131,7 @@ def listar_customers(limit: int, offset: int, status: str | None = None,
         "total": len(items),
         "items": items[offset:offset + limit],
         "resumo": {"total": len(todos), "por_origem": dict(Counter(c["origem"] for c in todos)),
-                   "vinculados": sum(c["contato_ca"] is not None for c in todos)},
+                   "confirmados": sum(c["contato_ca"] is not None for c in todos)},
     }
 
 

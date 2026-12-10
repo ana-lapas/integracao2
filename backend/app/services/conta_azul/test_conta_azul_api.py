@@ -78,12 +78,10 @@ def test_disconnect(logado):
 
 # --- ações por pagamento ---------------------------------------------------------------------
 UID = "11111111-1111-1111-1111-111111111111"
-CONTATO = {"contato_id": "c1", "contato_nome": "Ana"}
 
 
 @pytest.mark.parametrize("metodo,rota", [
-    ("POST", "/sync/bulk"), ("GET", "/contatos?search=ana"), ("GET", f"/payments/{UID}/contato"),
-    ("PUT", f"/payments/{UID}/contato"), ("DELETE", f"/payments/{UID}/contato"),
+    ("POST", "/sync/bulk"), ("GET", "/contatos?search=ana"), ("GET", "/empresa"),
     ("POST", f"/payments/{UID}/ignorar"), ("POST", f"/payments/{UID}/restaurar"),
 ])
 def test_acoes_exigem_jwt(anonimo, metodo, rota):
@@ -104,37 +102,18 @@ def test_bulk_repassa_os_uids_e_valida_a_lista(logado):
     (None, 200), (auth.ContaAzulAuthError("x"), 409), (api.ContaAzulApiError(500, "x", "s"), 502),
 ])
 def test_buscar_contatos(logado, erro, status):
-    with patch.object(api.vinculos, "buscar_contatos_ca", return_value=[], side_effect=erro):
+    with patch.object(api.contatos, "pesquisar", return_value=[], side_effect=erro):
         assert logado.get(f"{BASE}/contatos", params={"search": "ana"}).status_code == status
 
 
 def test_busca_curta_nao_chama_o_ca(logado):
-    with patch.object(api.vinculos, "buscar_contatos_ca") as busca:
+    with patch.object(api.contatos, "pesquisar") as busca:
         assert logado.get(f"{BASE}/contatos", params={"search": "an"}).status_code == 422
     busca.assert_not_called()
 
 
-@pytest.mark.parametrize("origem", ["payments", "orders", "customers"])
-def test_contato_por_origem(logado, anonimo, origem):
-    rota = f"{BASE}/{origem}/{UID}/contato"
-    with patch.object(api.vinculos, "salvar_vinculo", return_value={}) as salvar, \
-         patch.object(api.vinculos, "obter_vinculo", side_effect=api.vinculos.RegistroNaoEncontradoError("x")), \
-         patch.object(api.vinculos, "remover_vinculo", side_effect=ValueError("sem cliente")):
-        assert logado.put(rota, json=CONTATO).status_code == 200
-        assert logado.put(rota, json={"contato_id": ""}).status_code == 422
-        assert logado.get(rota).status_code == 404
-        assert logado.delete(rota).status_code == 422
-        logado.app.dependency_overrides.clear()
-        assert logado.get(rota).status_code == 401
-    salvar.assert_called_once_with(UID, "c1", "Ana", origem)
-
-
-def test_contato_origem_desconhecida(logado):
-    assert logado.get(f"{BASE}/students/{UID}/contato").status_code == 422
-
-
 @pytest.mark.parametrize("erro,status", [
-    (None, 200), (api.vinculos.RegistroNaoEncontradoError("x"), 404),
+    (None, 200), (api.PagamentoNaoEncontradoError("x"), 404),
     (api.AcaoInvalidaError("x"), 409), (api.SyncEmAndamentoError("x"), 409),
 ])
 def test_ignorar_e_restaurar(logado, erro, status):

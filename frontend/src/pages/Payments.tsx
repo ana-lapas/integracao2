@@ -6,7 +6,7 @@ import { AcoesLinha } from '../components/AcoesLinha';
 import { BarraFiltros, CampoBusca, CampoFiltro, Periodo } from '../components/BarraFiltros';
 import { SyncEskolare } from '../components/BotoesSync';
 import { BulkActionBar } from '../components/BulkActionBar';
-import { EditContatoModal } from '../components/EditContatoModal';
+import { IdentidadeModal } from '../components/IdentidadeModal';
 import { StatusBadge } from '../components/OrderDetails';
 import { PaymentDetails } from '../components/PaymentDetails';
 import { Cabecalho, CardResumo, Chip, EnvioBadge, Paginacao } from '../components/ui';
@@ -71,7 +71,7 @@ export function PaymentsPage() {
   return (
     <div className={ui.pagina}>
       <Cabecalho icone={CreditCard} titulo="Pagamentos"
-        descricao="Pagamentos baixados da Eskolare. Revise o contato, ignore o que não deve ir e envie os escolhidos ao Conta Azul.">
+        descricao="Pagamentos baixados da Eskolare. Revise a identidade, ignore o que não deve ir e envie os escolhidos ao Conta Azul.">
         <SyncEskolare mutation={sync.mutation} progress={sync.progress} ultima={fmtData(resumo?.ultima_sync ?? null)}
           resumo={d => `${d.total} pagamentos processados, ${d.inseridos} gravados, ${d.erros} erros.`} />
       </Cabecalho>
@@ -158,7 +158,7 @@ export function PaymentsPage() {
 
       <BulkActionBar envio={envio} />
       {aberto && <PaymentDetails payment={aberto} onClose={() => setAberto(null)} />}
-      {editando && <EditContatoModal alvo={{ origem: 'payments', uid: editando }} onClose={() => setEditando(null)} />}
+      {editando && <IdentidadeModal alvo={{ origem: 'payments', uid: editando }} onClose={() => setEditando(null)} />}
     </div>
   );
 }

@@ -6,9 +6,9 @@ externo e são testadas isoladamente. Toda função que chamaria a API respeita
 CONTA_AZUL_DRY_RUN: só loga o payload e devolve ids falsos.
 """
 import calendar
-import hashlib
 import json
 import logging
+import threading
 import time
 import unicodedata
 import uuid
@@ -23,7 +23,7 @@ from sqlalchemy import text
 from app.database import SessionLocal
 from app.integrations.eskolare.utils import decimal_ou_none
 from .auth import _get_valid_access_token, _invalidar_cache_token
-from .settings import get_settings, tabela
+from .settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +31,10 @@ logger = logging.getLogger(__name__)
 # Offset fixo evita depender do pacote tzdata na imagem Docker.
 TZ_ESCOLA = timezone(timedelta(hours=-4))
 DESCRICAO_MAX = 200
+EVENTOS = "/v1/financeiro/eventos-financeiros"
 RETRY_STATUS = {429, 500, 502, 503, 504}
 MAX_RETRIES = 3
+INTERVALO_MIN = 0.125                  # 8 chamadas/s (limite do CA: 10/s)
 CENTAVO = Decimal("0.01")
 
 METODOS_CA = {
@@ -48,6 +50,10 @@ class ContaAzulApiError(Exception):
     def __init__(self, status_code: int, corpo: str, servico: str):
         super().__init__(f"Erro no Conta Azul ({servico}, HTTP {status_code}): {corpo[:500]}")
         self.status_code = status_code
+
+
+class ResultadoIncertoError(Exception):
+    """O POST pode ou não ter sido gravado no CA. Nunca repetir sem consultar antes."""
 
 
 class RespostaIncompletaError(Exception):
@@ -103,41 +109,72 @@ def _http() -> httpx.Client:
     return _HTTP
 
 
+_RITMO = threading.Lock()
+_ultima_chamada = 0.0
+
+
+def _respeitar_ritmo() -> None:
+    """Espaça as chamadas: o CA aceita 10/s e 600/min por conta conectada."""
+    global _ultima_chamada
+    with _RITMO:
+        espera = _ultima_chamada + INTERVALO_MIN - time.monotonic()
+        if espera > 0:
+            time.sleep(espera)
+        _ultima_chamada = time.monotonic()
+
+
+def _espera_retry(resp: httpx.Response | None, tentativa: int) -> float:
+    """Retry-After do CA (1 s ou 60 s) ou backoff 1, 2, 4 s."""
+    try:
+        return min(float(resp.headers["Retry-After"]), 60.0) if resp is not None else 2 ** (tentativa - 1)
+    except (KeyError, ValueError):
+        return 2 ** (tentativa - 1)
+
+
 def _request(method: str, path: str, *, servico: str, json_body: Any = None,
              params: dict | None = None) -> httpx.Response:
     """Chamada autenticada ao CA com retry.
 
-    401 → invalida o cache do token e tenta 1× de novo (o token pode ter sido
-    rotacionado por outro processo). 429/5xx/timeout → backoff 1 s, 2 s, 4 s.
-    Falha final → conta_azul_log + ContaAzulApiError.
+    - 401 → invalida o cache do token e tenta 1× de novo (pode ter sido rotacionado).
+    - 429 ou conexão que nem abriu → repete sempre: o CA não processou nada.
+    - 5xx/timeout → repete GET/PATCH. POST NÃO: pode ter criado o registro, e repetir
+      duplicaria → ResultadoIncertoError (quem chama consulta antes de tentar de novo).
+    Falha final → conta_azul_log + exceção.
     """
-    renovou = False
-    tentativa = 0
+    renovou, tentativa, seguro = False, 0, method != "POST"
     while True:
         token = _get_valid_access_token()
+        _respeitar_ritmo()
         try:
             resp = _http().request(method, path, json=json_body, params=params,
                                    headers={"Authorization": f"Bearer {token}"})
         except httpx.TransportError as exc:
-            if tentativa < MAX_RETRIES:
+            nao_enviou = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+            if (seguro or nao_enviou) and tentativa < MAX_RETRIES:
                 tentativa += 1
                 logger.warning("[CA] %s %s falhou na rede (%s); retry %d", method, path, exc, tentativa)
-                time.sleep(2 ** (tentativa - 1))
+                time.sleep(_espera_retry(None, tentativa))
                 continue
             _log_erro_ca(servico, None, f"Erro de rede: {exc}", json_body)
-            raise
+            if seguro or nao_enviou:
+                raise
+            raise ResultadoIncertoError(f"Sem resposta do Conta Azul ({servico}): pode ter sido gravado. "
+                                        "A próxima tentativa confere antes de reenviar.") from exc
         if resp.status_code == 401 and not renovou:
             renovou = True
             _invalidar_cache_token()
             continue
-        if resp.status_code in RETRY_STATUS and tentativa < MAX_RETRIES:
+        if (resp.status_code == 429 or (seguro and resp.status_code in RETRY_STATUS)) and tentativa < MAX_RETRIES:
             tentativa += 1
             logger.warning("[CA] %s %s → %d; retry %d", method, path, resp.status_code, tentativa)
-            time.sleep(2 ** (tentativa - 1))
+            time.sleep(_espera_retry(resp, tentativa))
             continue
         if not resp.is_success:
             logger.error("[CA] %s %s → %d: %s", method, path, resp.status_code, resp.text[:500])
             _log_erro_ca(servico, resp.status_code, resp.text, json_body)
+            if not seguro and resp.status_code >= 500:
+                raise ResultadoIncertoError(f"Conta Azul respondeu {resp.status_code} ({servico}): pode ter sido gravado. "
+                                            "A próxima tentativa confere antes de reenviar.")
             raise ContaAzulApiError(resp.status_code, resp.text, servico)
         return resp
 
@@ -252,7 +289,7 @@ def metodo_pagamento_ca(payment_method: dict | None) -> str | None:
     return METODOS_CA.get((payment_method.get("group") or "").lower(), "OUTRO")
 
 
-# --- contato -----------------------------------------------------------------------------------
+# --- documento -----------------------------------------------------------------------------------
 def _formatar_documento(cpf: str | None) -> dict:
     """CPF/CNPJ com a máscara exigida pelo CA; vazio/inválido → {}."""
     numeros = "".join(c for c in str(cpf or "") if c.isdigit())
@@ -266,61 +303,15 @@ def _formatar_documento(cpf: str | None) -> dict:
     return {}
 
 
-def obter_ou_criar_contato(nome: str, cpf: str | None = None) -> str:
-    """UUID do cliente no CA: cache local → busca por nome na API → cria.
-
-    Match sempre por NOME (nunca por CPF). Na busca, só aceita nome idêntico
-    (normalizado): o 1º resultado de uma busca parcial pode ser outra pessoa.
-    CPF vai só na criação; se o CA recusar o documento, recria sem ele.
-    """
-    nome_limpo = (nome or "").strip().upper()
-    if not nome_limpo:
-        raise ValueError("Pedido sem nome de cliente.")
-
-    with SessionLocal() as s:
-        row = s.execute(text(f"SELECT contato_uuid FROM {tabela('conta_azul_contato')} WHERE nome = :n"),
-                        {"n": nome_limpo}).first()
-    if row:
-        return row.contato_uuid
-    if dry_run():
-        return f"DRYRUN-CONTATO-{hashlib.sha1(nome_limpo.encode()).hexdigest()[:10]}"
-
-    busca = _request("GET", "/v1/pessoas", servico="buscar_contato",
-                     params={"busca": nome_limpo, "tipo_perfil": "Cliente", "tamanho_pagina": 10})
-    alvo = _normalizar_chave(nome_limpo)
-    contato_uuid = next((p.get("id") for p in _itens(busca.json())
-                         if _normalizar_chave(p.get("nome")) == alvo and p.get("id")), None)
-
-    if not contato_uuid:
-        payload = {"nome": nome_limpo, "tipo_pessoa": "Física", "perfis": [{"tipo_perfil": "Cliente"}],
-                   **_formatar_documento(cpf)}
-        try:
-            resp = _request("POST", "/v1/pessoas", servico="criar_contato", json_body=payload)
-        except ContaAzulApiError as exc:
-            if exc.status_code != 400 or not ({"cpf", "cnpj"} & payload.keys()):
-                raise
-            logger.warning("CA recusou o documento de %s; criando sem documento", nome_limpo)
-            payload = {k: v for k, v in payload.items() if k not in ("cpf", "cnpj")} | {"tipo_pessoa": "Física"}
-            resp = _request("POST", "/v1/pessoas", servico="criar_contato", json_body=payload)
-        contato_uuid = resp.json().get("id")
-
-    if not contato_uuid:
-        raise ValueError(f"Conta Azul não retornou id para o contato '{nome_limpo}'.")
-    with SessionLocal() as s:
-        s.execute(text(f"INSERT INTO {tabela('conta_azul_contato')} (nome, contato_uuid) VALUES (:n, :u) "
-                       "ON CONFLICT (nome) DO NOTHING"), {"n": nome_limpo, "u": contato_uuid})
-        s.commit()
-    return contato_uuid
-
-
 # --- receita ---------------------------------------------------------------------------------
 def criar_evento_financeiro(*, data_competencia: date, valor: Decimal, descricao: str, desc_parcela: str,
                             observacao: str, id_cliente: str, conta_id: str, categoria_id: str,
-                            parcelas: list[dict], metodo: str | None) -> tuple[str, list[str]]:
+                            parcelas: list[dict], metodo: str | None, referencia: str) -> tuple[str, list[str]]:
     """Cria 1 conta a receber com N parcelas num único POST. Retorna (evento_id, [parcela_ids]).
 
     `parcelas` vem de `montar_parcelas`. A descrição de cada parcela é
-    "Parcela {i}/{N} - {desc_parcela}". Não faz baixa.
+    "Parcela {i}/{N} - {desc_parcela}". `referencia` volta em `evento.codigo_referencia`
+    e é a prova usada por `recuperar_receita`. Não faz baixa.
     """
     if not conta_id:
         raise ValueError("Configure a conta financeira padrão (conta_azul_config) antes de enviar receitas.")
@@ -344,6 +335,7 @@ def criar_evento_financeiro(*, data_competencia: date, valor: Decimal, descricao
         "valor": _money(valor),
         "descricao": descricao,
         "observacao": observacao,
+        "referencia_externa": referencia,
         "id_cliente": id_cliente,
         "conta_financeira": conta_id,
         "rateio": [{"id_categoria": categoria_id, "valor": _money(valor)}],
@@ -364,7 +356,6 @@ def criar_evento_financeiro(*, data_competencia: date, valor: Decimal, descricao
     ids = [p.get("id") for p in retornadas if p.get("id")]
     if len(ids) < len(parcelas) and evento_id:
         lista = listar_parcelas_evento(evento_id)
-        lista.sort(key=lambda p: str(p.get("data_vencimento") or ""))
         ids = [p.get("id") for p in lista if p.get("id")]
     if len(ids) != len(parcelas):
         _log_erro_ca("criar_evento_financeiro", resp.status_code,
@@ -380,9 +371,35 @@ def listar_parcelas_evento(evento_id: str) -> list[dict]:
     """GET /v1/financeiro/eventos-financeiros/{id}/parcelas."""
     if not evento_id or dry_run():
         return []
-    resp = _request("GET", f"/v1/financeiro/eventos-financeiros/{evento_id}/parcelas",
+    resp = _request("GET", f"{EVENTOS}/{evento_id}/parcelas",
                     servico="listar_parcelas_evento")
-    return _itens(resp.json())
+    return sorted(_itens(resp.json()), key=lambda p: (p.get("indice") or 0, str(p.get("data_vencimento") or "")))
+
+
+def recuperar_receita(referencia: str, order_number: str, parcelas: list[dict]) -> tuple[str, list[str]] | None:
+    """Procura uma receita já criada por uma tentativa anterior. (evento_id, [parcela_ids]) ou None.
+
+    O CA IGNORA em silêncio o filtro `referencia_externa` (verificado em 2026-12-10). Por isso
+    busca pelo nº do pedido (está na descrição de cada parcela) no 1º vencimento e confere
+    `evento.codigo_referencia` de cada candidata.
+    """
+    if dry_run():
+        return None
+    venc = parcelas[0]["vencimento"].isoformat()
+    resp = _request("GET", f"{EVENTOS}/contas-a-receber/buscar", servico="recuperar_receita",
+                    params={"pagina": 1, "tamanho_pagina": 50, "data_vencimento_de": venc,
+                            "data_vencimento_ate": venc, "descricao": order_number})
+    for item in _itens(resp.json()):
+        evento = _request("GET", f"{EVENTOS}/parcelas/{item['id']}", servico="recuperar_receita").json().get("evento") or {}
+        if evento.get("codigo_referencia") != referencia:
+            continue
+        ids = [p["id"] for p in listar_parcelas_evento(evento["id"])]
+        if len(ids) != len(parcelas):
+            raise RespostaIncompletaError(evento["id"], f"Receita {referencia} existe no CA com {len(ids)} parcelas, "
+                                                        f"esperava {len(parcelas)}. Conferir no Conta Azul.")
+        logger.info("Receita %s recuperada do CA: evento=%s", referencia, evento["id"])
+        return evento["id"], ids
+    return None
 
 
 # --- baixa ----------------------------------------------------------------------------------------
@@ -391,7 +408,7 @@ def buscar_baixa(id_parcela: str) -> str | None:
     if dry_run():
         return None
     try:
-        resp = _request("GET", "/v1/financeiro/baixas", servico="buscar_baixa", params={"id_parcela": id_parcela})
+        resp = _request("GET", f"{EVENTOS}/parcelas/{id_parcela}/baixa", servico="buscar_baixa")
     except ContaAzulApiError as exc:
         if exc.status_code == 404:
             return None
@@ -402,11 +419,10 @@ def buscar_baixa(id_parcela: str) -> str | None:
 
 def realizar_baixa(*, id_parcela: str, data_pagamento: date, valor: Decimal, metodo: str | None,
                    conta_id: str, observacao: str) -> str:
-    """POST /v1/financeiro/baixas para 1 parcela. Retorna o id da baixa."""
+    """POST .../parcelas/{id}/baixa para 1 parcela. Retorna o id da baixa."""
     if not conta_id:
         raise ValueError("Configure a conta financeira padrão (conta_azul_config) antes de realizar baixas.")
     payload = {
-        "id_parcela": id_parcela,
         "data_pagamento": data_pagamento.isoformat(),
         "composicao_valor": {"valor_bruto": _money(valor), "multa": 0, "juros": 0, "desconto": 0, "taxa": 0},
         "conta_financeira": conta_id,
@@ -416,17 +432,18 @@ def realizar_baixa(*, id_parcela: str, data_pagamento: date, valor: Decimal, met
         payload["metodo_pagamento"] = metodo
 
     if dry_run():
-        logger.info("[DRY_RUN] POST /v1/financeiro/baixas %s", json.dumps(payload, ensure_ascii=False))
+        logger.info("[DRY_RUN] POST %s/parcelas/%s/baixa %s", EVENTOS, id_parcela, json.dumps(payload, ensure_ascii=False))
         return _fake_id()
 
-    resp = _request("POST", "/v1/financeiro/baixas", servico="realizar_baixa", json_body=payload)
+    resp = _request("POST", f"{EVENTOS}/parcelas/{id_parcela}/baixa", servico="realizar_baixa", json_body=payload)
     try:
         baixa_id = resp.json().get("id")
     except (ValueError, AttributeError):
         baixa_id = None
     if not baixa_id:
-        logger.warning("Baixa sem id na resposta (parcela=%s): %s", id_parcela, resp.text[:300])
-        baixa_id = id_parcela
+        baixa_id = buscar_baixa(id_parcela)
+    if not baixa_id:
+        raise ResultadoIncertoError(f"Conta Azul não confirmou a baixa da parcela {id_parcela}.")
     return baixa_id
 
 

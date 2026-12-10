@@ -8,6 +8,7 @@ export function avisarEnvio(d: SyncStreamDone, alvo: string, plural_: boolean) {
   const problemas = [
     d.erros && plural(d.erros, 'erro', 'erros'),
     d.verificar_manual && `${d.verificar_manual} para verificar no Conta Azul`,
+    !d.pulados?.length && d.aguardando_identidade && `${plural(d.aguardando_identidade, 'pedido aguardando', 'pedidos aguardando')} identidade`,
     d.pulados?.length && plural(d.pulados.length, 'pagamento não enviado', 'pagamentos não enviados'),
   ].filter(Boolean).join(', ');
   if (problemas) toast.warning(`${d.dry_run ? 'Simulação' : 'Envio'} com pendências: ${problemas}.`);

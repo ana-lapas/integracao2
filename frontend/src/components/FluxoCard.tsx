@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Check, CircleCheck, CircleX, CreditCard, Database, GraduationCap, Landmark, ReceiptText, Tags, Users } from 'lucide-react';
+import { ArrowRight, Check, CircleCheck, CircleX, CreditCard, Database, Fingerprint, GraduationCap, Landmark, ReceiptText, Tags, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { BotaoBaixar, BotaoEnviar } from './BotoesSync';
 import { Progresso } from './ui';
-import { CONTA_AZUL_STATUS_KEY, SYNC_CONTA_AZUL_ENDPOINT, useContaAzulStatus } from '../hooks/useContaAzulStatus';
+import { CONTA_AZUL_STATUS_KEY, SYNC_CONTA_AZUL_ENDPOINT, useContaAzulStatus, useDestinoEnvio } from '../hooks/useContaAzulStatus';
 import { useBaixarTudo } from '../hooks/useSyncEskolare';
 import { useSyncStreamMutation } from '../hooks/useSyncStreamMutation';
 import { mensagemErro } from '../lib/apiError';
@@ -13,7 +13,8 @@ import { avisarEnvio, plural } from '../lib/envioResultado';
 import { ui } from '../lib/estilos';
 
 const REVISAR = [
-  { to: '/customers', icone: Users, nome: 'Clientes', dica: 'corrigir o contato no Conta Azul' },
+  { to: '/customers', icone: Users, nome: 'Clientes', dica: 'conferir cadastros' },
+  { to: '/identities', icone: Fingerprint, nome: 'Identidades', dica: 'confirmar quem é quem' },
   { to: '/orders', icone: ReceiptText, nome: 'Pedidos', dica: 'conferir itens e valores' },
   { to: '/payments', icone: CreditCard, nome: 'Pagamentos', dica: 'escolher ou ignorar' },
   { to: '/products', icone: Tags, nome: 'Produtos', dica: 'mapear categorias' },
@@ -63,6 +64,7 @@ function Baixar() {
 function Enviar() {
   const status = useContaAzulStatus();
   const { mutation, progress } = useSyncStreamMutation(SYNC_CONTA_AZUL_ENDPOINT, ENVIO_INVALIDA);
+  const destino = useDestinoEnvio();
   const s = status.data;
   if (status.isError) return <p className={ui.erro}>Não foi possível ler o status: {mensagemErro(status.error)}</p>;
   if (!s) return <p className={ui.texto}>Carregando…</p>;
@@ -71,8 +73,9 @@ function Enviar() {
   const iniciar = () => {
     const receitas = plural(s.pendentes.receitas, 'receita pendente', 'receitas pendentes');
     const erros = s.erros.receitas ? ` e ${s.erros.receitas} com erro` : '';
-    const alvo = `TODOS os pedidos (${receitas}${erros})`;
-    if (!window.confirm(s.dry_run ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para o Conta Azul?`)) return;
+    const fora = s.aguardando_identidade ? `; ${s.aguardando_identidade} sem identidade confirmada ficam de fora` : '';
+    const alvo = `TODOS os pedidos (${receitas}${erros}${fora})`;
+    if (!window.confirm(s.dry_run ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?\n\nPode levar dezenas de minutos. Fechar a página pausa o envio; clicar de novo continua de onde parou.`)) return;
     mutation.mutate(undefined, {
       onSuccess: (d) => avisarEnvio(d, `${plural(d.receitas ?? 0, 'receita', 'receitas')} e ${plural(d.baixas ?? 0, 'baixa', 'baixas')}`, true),
       onError: (e) => toast.error(`Falha no envio: ${e.message}`),
@@ -84,7 +87,7 @@ function Enviar() {
     <>
       <div className="mb-3 flex items-center gap-2 text-sm">
         {s.conectado
-          ? <><CircleCheck size={16} className="text-emerald-600" aria-hidden />Conectado ({s.ambiente === 'production' ? 'produção' : 'conta de teste'})</>
+          ? <><CircleCheck size={16} className="text-emerald-600" aria-hidden />Conectado: {destino}</>
           : <><CircleX size={16} className="text-red-500" aria-hidden />Desconectado. <Link to="/settings" className={ui.link}>Conectar</Link></>}
       </div>
       {!s.config_ok && <p className={ui.aviso}>Falta a conta financeira padrão. <Link to="/settings" className={ui.link}>Configurar</Link></p>}
@@ -96,6 +99,11 @@ function Enviar() {
           ))}
         </tbody>
       </table>
+      {s.aguardando_identidade > 0 && (
+        <p className={ui.aviso}>
+          {plural(s.aguardando_identidade, 'pedido aguarda', 'pedidos aguardam')} a <Link to="/identities" className={ui.link}>confirmação da identidade</Link> e não {s.aguardando_identidade === 1 ? 'será enviado' : 'serão enviados'}.
+        </p>
+      )}
       {s.verificar_manual > 0 && <p className={ui.aviso}>{s.verificar_manual} para verificar manualmente no Conta Azul.</p>}
       <p className="mt-0 mb-4 text-xs text-slate-500">
         Envia todos os pendentes de pedidos desde {new Date(s.data_corte + 'T00:00:00').toLocaleDateString('pt-BR')}. Para escolher, use{' '}
@@ -105,7 +113,8 @@ function Enviar() {
         {mutation.isPending && <Progresso progress={progress} rotulo={s.dry_run ? 'Simulando' : 'Enviando'} />}
         {d && !mutation.isPending && (
           <span role="status" className="text-sm text-slate-600">
-            {d.dry_run && 'Simulação: '}{d.receitas ?? 0} receitas, {d.baixas ?? 0} baixas, {d.erros} erros, {d.sem_mapeamento ?? 0} sem categoria mapeada.
+            {d.dry_run && 'Simulação: '}{d.receitas ?? 0} receitas, {d.baixas ?? 0} baixas, {d.erros} erros, {d.sem_mapeamento ?? 0} sem categoria mapeada
+            {!!d.aguardando_identidade && `, ${d.aguardando_identidade} aguardando identidade`}.
           </span>
         )}
         <BotaoEnviar dryRun={s.dry_run} pendente={mutation.isPending} disabled={!pronto} onClick={iniciar} />

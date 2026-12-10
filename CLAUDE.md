@@ -61,7 +61,10 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 - [x] Produtos (`/products`): sync + mapeamento produto → categoria do CA
 - [x] Configurações (`/settings`): conta e categoria padrão, sync de categorias
 - [x] Pagamentos: envio em massa/individual, ignorar/restaurar e vínculo manual de contato
-- [ ] Verificação: sync real no CA (dry-run e depois real)
+- [x] Identidades (`/identities`): união de cadastros confirmada pelo usuário
+- [x] Envio real verificado na conta de teste com dados fictícios (receita, parcelas, baixas, recuperação)
+- [ ] Envio dos pedidos reais à conta de teste e conferência
+- [ ] Virada para produção
 
 ### 📋 Pendente
 
@@ -89,7 +92,8 @@ backend/app/
 ├── services/conta_azul/ # NOVO (migração do Streamlit)
 │ ├── init.py
 │ ├── auth.py # OAuth, criptografia, get_valid_access_token
-│ ├── receitas.py # criar_evento_financeiro, realizar_baixa, obter_ou_criar_contato
+│ ├── receitas.py # criar_evento_financeiro, recuperar_receita, realizar_baixa
+│ ├── contatos.py # contato no CA a partir da identidade confirmada
 │ ├── sync.py # orquestrador (orders -> receitas, payments -> baixas)
 │ └── test.py
 ├── api/v1/eskolare.py
@@ -117,14 +121,16 @@ backend/app/
 - `ON CONFLICT` garante "atualiza, não duplica"
 
 ### Match de dados e Separação de Fluxos
-- **Nunca** match por CPF (responsáveis podem não ter CPF)
+- **Nunca** unir pessoas automaticamente: o sistema sugere (nome, e-mail, CPF) e o **usuário confirma** na tela Identidades. CPF serve só para sugerir e para achar o contato de uma identidade já confirmada.
 - **Sempre** usar `eskolare_uid` como chave
 - **`eskolare_orders`**: `customer_uid` fica NULL (API não retorna). Aluno fica em `groups` (JSONB).
 - **`eskolare_payments`**: `order_uid` linkado via `order_number`. Cartão (`funding_instrument`) NUNCA é salvo.
 - **Separação Sophia vs Eskolare**: A tabela `payment_match` e `sophia_lancamento` são do fluxo Sophia. O sync do CA para o Eskolare lê **apenas** `eskolare_orders` e `eskolare_payments`. Não misturar as queries.
-- **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products` e `eskolare_customer_contato_ca`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
+- **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products` e `identidade_contato_ca`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
 - **Categoria no CA**: vem de `eskolare_products` (uid → título → padrão), nunca do mapeamento do Sophia.
-- **Contato no CA**: vínculo manual (`eskolare_customer_contato_ca`) primeiro; sem vínculo, match automático por nome.
+- **Contato no CA**: vem da identidade confirmada (`services/identidade.py` → `conta_azul/contatos.py`). Sem identidade, o pedido não é enviado. CPF recusado pelo CA: **nunca** recriar o contato sem CPF (duplicaria).
+- **POST no CA nunca é repetido às cegas** (5xx/timeout → `ResultadoIncertoError`); a próxima tentativa consulta antes (`recuperar_receita`, `buscar_baixa`).
+- **Teste × produção**: pedidos são únicos. `conta_azul_ambiente` trava o envio a outra conta até rodar `migrations/virada_producao.sql`.
 - **Conferência de clientes** (`integrations/eskolare/conferencia.py`): só leitura, só informativa. Lê `student_responsible` e `conta_azul_contato` (esta sem `tabela()`, de propósito: só o nome). Nunca usar no sync.
 - **`status_envio = 'IGNORADO'`**: nunca enviar. Order com todos os payments ignorados não gera receita.
 - **Conta Azul `DRY_RUN`**: Se `CONTA_AZUL_DRY_RUN=true`, as funções de `criar_evento_financeiro` e `realizar_baixa` apenas logam o payload e retornam um ID falso, sem chamar a API.

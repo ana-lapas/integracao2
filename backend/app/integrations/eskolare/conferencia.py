@@ -14,7 +14,6 @@ from sqlalchemy import text
 
 from app.services.conta_azul.receitas import _normalizar_chave
 from app.services.conta_azul.settings import tabela
-from app.services.conta_azul.vinculos import chave_cliente
 
 ORIGENS = {(True, True): "sophia_conta_azul", (True, False): "sophia",
            (False, True): "conta_azul", (False, False): "eskolare"}
@@ -24,7 +23,7 @@ def _sql_fontes() -> str:
     """Todas as fontes em 1 ida ao banco (~250 ms cada).
 
     'conta_azul' lê de propósito a tabela SEM tabela(): é o cadastro histórico da conta de
-    produção e só o nome é usado. 'manual'/'automatico' são os contatos do ambiente atual.
+    produção e só o nome é usado. 'identidade' traz o uid do customer em `email` e o contato do ambiente atual.
     """
     return f"""
         SELECT 'pedido' AS fonte, nome, email FROM (
@@ -34,8 +33,11 @@ def _sql_fontes() -> str:
             ORDER BY lower(trim(customer_email)), customer_name) o
         UNION ALL SELECT 'sophia', nome, lower(trim(email)) FROM public.student_responsible
         UNION ALL SELECT 'conta_azul', nome, NULL FROM public.conta_azul_contato
-        UNION ALL SELECT 'automatico', nome, NULL FROM {tabela('conta_azul_contato')}
-        UNION ALL SELECT 'manual', conta_azul_contato_nome, chave FROM {tabela('eskolare_customer_contato_ca')}
+        UNION ALL SELECT CASE WHEN c.contato_uuid IS NULL THEN 'identidade' ELSE 'vinculado' END,
+                         COALESCE(c.contato_nome, i.nome), m.chave
+            FROM public.identidade_membro m JOIN public.identidade i ON i.id = m.identidade_id
+            LEFT JOIN {tabela('identidade_contato_ca')} c ON c.identidade_id = i.id
+            WHERE m.origem = 'eskolare'
     """
 
 
@@ -48,15 +50,16 @@ def conferir(customers: list[dict[str, Any]], fontes: list[tuple[str, str | None
 
     - sophia: {nome, por: 'nome'|'email'} | None
     - conta_azul: {nome} | None
-    - contato_ca: {nome, origem: 'manual'|'automatico'} | None (o que o envio vai usar)
+    - contato_ca: {nome, vinculado} | None. None = identidade não confirmada (o envio não sai);
+      vinculado=False = confirmada, contato será achado ou criado no 1º envio
     """
     por_nome: dict[str, dict[str, str]] = defaultdict(dict)     # fonte → {nome normalizado: nome}
     sophia_email: dict[str, str] = {}
-    manual: dict[str, str | None] = {}
+    identidades: dict[str, dict] = {}
     nomes_pedido: dict[str, list[str]] = defaultdict(list)
     for fonte, nome, email in fontes:
-        if fonte == "manual":
-            manual[email or ""] = nome
+        if fonte in ("identidade", "vinculado"):
+            identidades[email] = {"nome": nome, "vinculado": fonte == "vinculado"}
             continue
         chave = _normalizar_chave(nome)
         if fonte == "pedido":
@@ -84,14 +87,7 @@ def conferir(customers: list[dict[str, Any]], fontes: list[tuple[str, str | None
             sophia = {"nome": sophia_email[email] or None, "por": "email"}
         ca = achar("conta_azul", chaves)
 
-        contato = None
-        chave_vinculo = chave_cliente(c.get("email"), c.get("full_name"))
-        if chave_vinculo in manual:
-            contato = {"nome": manual[chave_vinculo], "origem": "manual"}
-        elif (nome := achar("automatico", chaves)):
-            contato = {"nome": nome, "origem": "automatico"}
-
         saida.append({**c, "nome_pedido": do_pedido[0] if do_pedido else None,
                       "sophia": sophia, "conta_azul": {"nome": ca} if ca else None,
-                      "origem": ORIGENS[(sophia is not None, ca is not None)], "contato_ca": contato})
+                      "origem": ORIGENS[(sophia is not None, ca is not None)], "contato_ca": identidades.get(str(c["eskolare_uid"]))})
     return saida

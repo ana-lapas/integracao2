@@ -1,9 +1,10 @@
-import { CreditCard, LayoutDashboard, ReceiptText, Settings, Tags, Users } from 'lucide-react';
+import { CreditCard, Fingerprint, LayoutDashboard, ReceiptText, Settings, Tags, Users } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 
 const TABS = [
   { to: '/dashboard', label: 'Dashboard', icone: LayoutDashboard },
   { to: '/customers', label: 'Clientes', icone: Users },
+  { to: '/identities', label: 'Identidades', icone: Fingerprint },
   { to: '/orders', label: 'Pedidos', icone: ReceiptText },
   { to: '/payments', label: 'Pagamentos', icone: CreditCard },
   { to: '/products', label: 'Produtos', icone: Tags },

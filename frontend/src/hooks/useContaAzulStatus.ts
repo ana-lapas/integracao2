@@ -14,6 +14,23 @@ export function useContaAzulStatus() {
   });
 }
 
+/** Empresa dona da conexão (consulta o CA): mostrada antes de enviar. */
+export function useEmpresaContaAzul() {
+  const conectado = useContaAzulStatus().data?.conectado ?? false;
+  return useQuery<{ nome: string; documento: string | null }>({
+    queryKey: ['conta-azul-empresa'],
+    queryFn: async () => (await api.get('/api/v1/conta-azul/empresa')).data,
+    enabled: conectado, staleTime: 10 * 60_000, retry: false,
+  });
+}
+
+/** "empresa X (conta de teste)" para os diálogos de confirmação. */
+export function useDestinoEnvio() {
+  const s = useContaAzulStatus().data;
+  const empresa = useEmpresaContaAzul().data;
+  return `${empresa ? empresa.nome : 'Conta Azul'} (${s?.ambiente === 'production' ? 'PRODUÇÃO' : 'conta de teste'})`;
+}
+
 /**
  * Inicia o OAuth: o backend gera a URL (com state) e o navegador vai para o login do CA.
  * Isto é navegação, não chamada de API — o front continua só falando com o FastAPI.

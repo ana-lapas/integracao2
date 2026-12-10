@@ -13,12 +13,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.api.v1.erros_ca import erros_ca as _erros_ca, mensagem_ca as _mensagem_ca
 from app.core.security import require_auth
-from app.services.conta_azul import auth, configuracoes, vinculos
-from app.services.conta_azul.receitas import ContaAzulApiError, traduzir_erro_para_usuario
+from app.services.conta_azul import auth, configuracoes, contatos
+from app.services.conta_azul.receitas import ContaAzulApiError
 from app.services.conta_azul.settings import get_settings
 from app.services.conta_azul.sync import (
-    AcaoInvalidaError, SyncEmAndamentoError, ignorar_payment, mensagem_erro, restaurar_payment, resumo_status,
+    AcaoInvalidaError, PagamentoNaoEncontradoError, SyncEmAndamentoError, ignorar_payment, mensagem_erro, restaurar_payment, resumo_status,
     sync_conta_azul, sync_conta_azul_stream,
 )
 
@@ -32,6 +33,13 @@ router = APIRouter(prefix="/api/v1/conta-azul", tags=["conta-azul"])
 def status():
     """Conexão OAuth + contagens de envio. Não chama a API do CA."""
     return {**auth.status_conexao(), **resumo_status()}
+
+
+@router.get("/empresa", dependencies=[Depends(require_auth)])
+def empresa():
+    """Empresa dona da conexão atual (consulta o CA): mostrada antes de enviar."""
+    with _erros_ca():
+        return contatos.empresa_conectada()
 
 
 @router.get("/connect-url", dependencies=[Depends(require_auth)])
@@ -102,24 +110,6 @@ class ConfiguracaoIn(BaseModel):
     categoria_id: str = Field(min_length=1, max_length=255)
 
 
-def _mensagem_ca(exc: Exception) -> str:
-    """Falha ao falar com o CA → texto para a tela."""
-    if isinstance(exc, auth.ContaAzulAuthError):
-        return "Conta Azul desconectado. Conecte em Configurações."
-    return traduzir_erro_para_usuario(exc)
-
-
-@contextmanager
-def _erros_ca() -> Iterator[None]:
-    """Falhas ao falar com o CA → HTTP. Nunca 401: o front o leria como login expirado."""
-    try:
-        yield
-    except auth.ContaAzulAuthError as e:
-        raise HTTPException(409, _mensagem_ca(e)) from e
-    except (ContaAzulApiError, httpx.HTTPError) as e:
-        raise HTTPException(502, _mensagem_ca(e)) from e
-
-
 @router.get("/categorias", dependencies=[Depends(require_auth)])
 def obter_categorias_ca():
     """Categorias de RECEITA já sincronizadas: [{id, nome}]. Lê o banco, não o CA."""
@@ -156,18 +146,13 @@ def sync_categorias():
         return {"atualizadas": configuracoes.sincronizar_categorias_ca()}
 
 
-# --- pagamentos: contato, ignorar, restaurar ---------------------------------------------
-class ContatoIn(BaseModel):
-    contato_id: str = Field(min_length=1, max_length=255)
-    contato_nome: str = Field(min_length=1, max_length=255)
-
-
+# --- pagamentos: ignorar, restaurar ---------------------------------------------
 @contextmanager
 def _erros_payment() -> Iterator[None]:
     """Erros de negócio das ações por pagamento → HTTP."""
     try:
         yield
-    except vinculos.RegistroNaoEncontradoError as e:
+    except PagamentoNaoEncontradoError as e:
         raise HTTPException(404, str(e)) from e
     except (AcaoInvalidaError, SyncEmAndamentoError) as e:
         raise HTTPException(409, str(e)) from e
@@ -177,30 +162,9 @@ def _erros_payment() -> Iterator[None]:
 
 @router.get("/contatos", dependencies=[Depends(require_auth)])
 def buscar_contatos(search: str = Query(min_length=3, max_length=100)):
-    """Busca clientes no Conta Azul: [{id, nome, documento, email}]."""
+    """Busca clientes no Conta Azul: [{id, nome, cpf, emails, ativo}]."""
     with _erros_ca():
-        return vinculos.buscar_contatos_ca(search)
-
-
-@router.get("/{origem}/{uid}/contato", dependencies=[Depends(require_auth)])
-def obter_contato(origem: vinculos.Origem, uid: UUID):
-    """Cliente original da Eskolare + vínculo atual (ou null)."""
-    with _erros_payment():
-        return vinculos.obter_vinculo(str(uid), origem)
-
-
-@router.put("/{origem}/{uid}/contato", dependencies=[Depends(require_auth)])
-def salvar_contato(origem: vinculos.Origem, uid: UUID, body: ContatoIn):
-    """Vincula o cliente do pagamento, pedido ou cadastro a um contato do CA (vale para todos os pedidos dele)."""
-    with _erros_payment():
-        return vinculos.salvar_vinculo(str(uid), body.contato_id, body.contato_nome, origem)
-
-
-@router.delete("/{origem}/{uid}/contato", dependencies=[Depends(require_auth)])
-def remover_contato(origem: vinculos.Origem, uid: UUID):
-    """Volta ao contato automático."""
-    with _erros_payment():
-        return vinculos.remover_vinculo(str(uid), origem)
+        return contatos.pesquisar(search)
 
 
 @router.post("/payments/{uid}/ignorar", dependencies=[Depends(require_auth)])

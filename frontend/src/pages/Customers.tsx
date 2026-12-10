@@ -5,7 +5,7 @@ import { api } from '../lib/api';
 import { AcoesLinha } from '../components/AcoesLinha';
 import { BarraFiltros, CampoBusca } from '../components/BarraFiltros';
 import { SyncEskolare } from '../components/BotoesSync';
-import { EditContatoModal } from '../components/EditContatoModal';
+import { IdentidadeModal } from '../components/IdentidadeModal';
 import { Badge, Cabecalho, CardResumo, Chip, Paginacao } from '../components/ui';
 import { useSyncClientes } from '../hooks/useSyncEskolare';
 import { mensagemErro } from '../lib/apiError';
@@ -33,12 +33,12 @@ function Presenca({ ok, sistema, dica }: { ok: boolean; sistema: string; dica: s
 }
 
 function Vinculo({ c }: { c: EskolareCustomer['contato_ca'] }) {
-  if (!c) return <Badge classe="bg-slate-100 text-slate-600" title="No envio, o contato será buscado ou criado pelo nome">Pendente</Badge>;
+  if (!c) return <Badge classe="bg-slate-100 text-slate-600" title="Confirme a identidade para liberar o envio">Pendente</Badge>;
   return (
     <>
-      <Badge classe="bg-emerald-100 text-emerald-700" title={c.origem === 'manual' ? 'Vínculo escolhido manualmente' : 'Encontrado ou criado num envio anterior'}>
-        Vinculado
-      </Badge>
+      {c.vinculado
+        ? <Badge classe="bg-emerald-100 text-emerald-700" title="Contato do Conta Azul definido">Vinculado</Badge>
+        : <Badge classe="bg-blue-100 text-blue-700" title="Identidade confirmada. O contato será achado ou criado no primeiro envio">Confirmado</Badge>}
       {c.nome && <div className="mt-1 text-xs text-slate-500">{c.nome}</div>}
     </>
   );
@@ -71,7 +71,7 @@ export function CustomersPage() {
   return (
     <div className={ui.pagina}>
       <Cabecalho icone={Users} titulo="Clientes"
-        descricao="Responsáveis vindos da Eskolare. Confira se já existem no Sophia e no Conta Azul e escolha o contato que receberá as receitas.">
+        descricao="Responsáveis vindos da Eskolare. Confira se já existem no Sophia e no Conta Azul e confirme a identidade de cada um.">
         <SyncEskolare mutation={sync.mutation} progress={sync.progress}
           resumo={d => `${d.total} clientes processados, ${d.inseridos} gravados, ${d.erros} erros.`} />
       </Cabecalho>
@@ -81,7 +81,7 @@ export function CustomersPage() {
         <CardResumo titulo="No Sophia" valor={contar('sophia', 'sophia_conta_azul')} cor="#2563eb" />
         <CardResumo titulo="No Conta Azul" valor={contar('conta_azul', 'sophia_conta_azul')} cor="#059669" />
         <CardResumo titulo="Só na Eskolare" valor={contar('eskolare')} cor="#94a3b8" />
-        <CardResumo titulo="Vinculados no CA" valor={resumo?.vinculados ?? '—'} cor="#059669" />
+        <CardResumo titulo="Identidades confirmadas" valor={resumo?.confirmados ?? '—'} cor="#059669" />
       </div>
 
       <BarraFiltros total={total} ativo={!!search || !!origem} onLimpar={() => { setSearch(''); setOrigem(''); setOffset(0); }}
@@ -138,7 +138,7 @@ export function CustomersPage() {
           <Paginacao offset={offset} total={total} tamanho={PAGE_SIZE} onChange={setOffset} />
         </>
       )}
-      {editando && <EditContatoModal alvo={{ origem: 'customers', uid: editando }} onClose={() => setEditando(null)} />}
+      {editando && <IdentidadeModal alvo={{ origem: 'customers', uid: editando }} onClose={() => setEditando(null)} />}
     </div>
   );
 }

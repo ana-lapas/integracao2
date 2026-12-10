@@ -7,7 +7,7 @@ from app.integrations.eskolare import conferencia, customers
 
 
 def _c(nome, email="x@x.com", **kw):
-    return {"eskolare_uid": "u", "full_name": nome, "email": email, "status": "granted", **kw}
+    return {"eskolare_uid": "u", "full_name": nome, "email": email, "status": "granted"} | kw
 
 
 def _um(nome, fontes, email="x@x.com"):
@@ -41,23 +41,22 @@ def test_sem_nome_e_sem_email_nao_casa_com_vazios():
     assert r["origem"] == "eskolare" and r["contato_ca"] is None
 
 
-def test_contato_do_envio_manual_tem_prioridade():
-    auto = ("automatico", "ANA", None)
-    assert _um("Ana", [auto])["contato_ca"] == {"nome": "ANA", "origem": "automatico"}
-    r = _um("Ana", [auto, ("manual", "Ana CA", "x@x.com")])
-    assert r["contato_ca"] == {"nome": "Ana CA", "origem": "manual"}
+def test_vinculo_vem_da_identidade_confirmada():
+    assert _um("Ana", [("identidade", "Ana Lima", "u")])["contato_ca"] == {"nome": "Ana Lima", "vinculado": False}
+    assert _um("Ana", [("vinculado", "ANA CA", "u")])["contato_ca"] == {"nome": "ANA CA", "vinculado": True}
+    assert _um("Ana", [("vinculado", "ANA CA", "outro-uid")])["contato_ca"] is None
     # existir na conta de produção não significa vínculo na conta atual
     assert _um("Ana", [("conta_azul", "ANA", None)])["contato_ca"] is None
 
 
 def test_nunca_consulta_cpf():
     sql = conferencia._sql_fontes().lower()
-    assert "cpf" not in sql and "tax_document" not in sql and "contato_uuid" not in sql
+    assert "cpf" not in sql and "tax_document" not in sql
 
 
 def test_listar_customers_filtra_pagina_e_resume():
-    linhas = [_c("Ágata", "a@x.com"), _c("Bruno", "b@x.com"), _c(None, "c@x.com")]
-    fontes = [("sophia", "agata", None), ("pedido", "Carla", "c@x.com"), ("manual", "B", "b@x.com")]
+    linhas = [_c("Ágata", "a@x.com"), _c("Bruno", "b@x.com", eskolare_uid="uid-b"), _c(None, "c@x.com")]
+    fontes = [("sophia", "agata", None), ("pedido", "Carla", "c@x.com"), ("identidade", "B", "uid-b")]
     with patch.object(customers, "SessionLocal") as sl, patch.object(customers, "carregar_fontes", return_value=fontes):
         sl.return_value.__enter__.return_value.execute.return_value.mappings.return_value.all.return_value = linhas
 
@@ -69,4 +68,4 @@ def test_listar_customers_filtra_pagina_e_resume():
         assert emails(status="outro") == []
         r = customers.listar_customers(1, 1, origem="eskolare")
     assert r["total"] == 2 and [c["email"] for c in r["items"]] == ["c@x.com"]
-    assert r["resumo"] == {"total": 3, "por_origem": {"sophia": 1, "eskolare": 2}, "vinculados": 1}
+    assert r["resumo"] == {"total": 3, "por_origem": {"sophia": 1, "eskolare": 2}, "confirmados": 1}
