@@ -25,7 +25,7 @@ const CHIPS: { valor: Filtro; label: string }[] = [
 /** "Selecionar todos" pega só os casos sem nada a analisar. Os demais, um a um. */
 const semDuvida = (p: Pessoa) => podeIrNoLote(p) && p.situacao !== 'analisar';
 
-/** Quem é quem: o sistema sugere, o usuário confirma. Sem confirmação, o pedido não é enviado. */
+/** RN-07, quem é quem: o sistema sugere, o usuário confirma. Sem confirmação, o pedido não é enviado. */
 export function IdentitiesPage() {
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');

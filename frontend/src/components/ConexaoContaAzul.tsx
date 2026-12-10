@@ -32,7 +32,7 @@ export function ConexaoContaAzul() {
         {s && <Badge classe={producao ? 'bg-red-100 text-red-700' : 'bg-sky-100 text-sky-700'}>{producao ? 'Produção' : 'Conta de teste'}</Badge>}
         {s?.dry_run && <SeloSimulacao />}
       </div>
-      <p className={ui.texto}>Autorize o sistema a criar receitas e baixas na sua conta do Conta Azul.</p>
+      <p className={ui.texto}>Autorize o sistema a criar contatos e receitas na sua conta do Conta Azul.</p>
 
       {status.isLoading && <p>Carregando…</p>}
       {status.isError && <p className={ui.erro}>Não foi possível ler o status: {mensagemErro(status.error)}</p>}

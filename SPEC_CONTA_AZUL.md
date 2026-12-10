@@ -1,12 +1,12 @@
-# SPEC_CONTA_AZUL.md — Envio de receitas e baixas ao Conta Azul
+# SPEC_CONTA_AZUL.md — Envio de receitas ao Conta Azul
 
 > Fase 4. Depende de SPEC_ORDERS.md e SPEC_PAYMENTS.md (dados já no banco).
 > Referência legada (Streamlit): `conta_azul_v1.py`, `conta_azul_receitas_v1.py` na raiz.
 
 ## Objetivo
 Ao clicar "Sincronizar Conta Azul" no Dashboard:
-1. **Passo 1 — Receitas**: cada payment `authorized` de uma order elegível vira **1 conta a receber com N parcelas** no CA (N = `installments`).
-2. **Passo 2 — Baixas**: cada parcela criada recebe a sua baixa (data = `date_paid` do payment).
+1. Cada payment `authorized` de uma order elegível vira **1 conta a receber com N parcelas** no CA (N = `installments`).
+2. **Sem baixa**: as parcelas nascem **em aberto**. A plataforma desconta uma taxa por parcela, então o valor recebido difere do lançado e a baixa é feita à mão na tela do Conta Azul (decisão de 2026-12-10).
 3. Progresso em tempo real (SSE) + status da conexão OAuth no Dashboard.
 4. `CONTA_AZUL_DRY_RUN=true` simula tudo sem tocar na API do CA.
 
@@ -86,32 +86,27 @@ Ao clicar "Sincronizar Conta Azul" no Dashboard:
 - Resposta 201: ids em `condicao_pagamento.parcelas[].id` (fallback `parcelas[].id`). Se vierem menos de N ids →
   `GET /v1/financeiro/eventos-financeiros/{evento_id}/parcelas`.
 - `eskolare_orders.conta_azul_parcelas` (JSONB, default `[]`) — 1 objeto por parcela, append + commit **após cada receita criada**:
-  `{payment_uid, payment_code, evento_id, parcela_id, numero, total_parcelas, vencimento, valor, metodo, baixa_id}`.
+  `{payment_uid, payment_code, evento_id, parcela_id, numero, total_parcelas, vencimento, valor, metodo}`.
 - `conta_azul_receita_id` / `conta_azul_parcela_id` = evento / parcela da **primeira** entrada. `conta_azul_descricao_enviada` = `desc_order`.
 - Order fica `ENVIADO` quando todos os seus payments autorizados têm entradas no JSONB. Falha parcial → o retry cria só os payments ausentes.
 
-### Baixa (payload `POST /v1/financeiro/eventos-financeiros/parcelas/{id}/baixa`)
-| Campo | Origem |
-|---|---|
-| (na URL) | `parcela_id` da entrada do JSONB |
-| `data_pagamento` | `date_paid` do payment → data em `America/Campo_Grande` |
-| `composicao_valor` | `{valor_bruto: valor da parcela, multa 0, juros 0, desconto 0, taxa 0}` |
-| `metodo_pagamento` | `payment_method.group`: `pix`→`PIX_PAGAMENTO_INSTANTANEO`, `credit_card`→`CARTAO_CREDITO`, `billing_note`→`BOLETO_BANCARIO`, outro→`OUTRO` |
-| `conta_financeira` | `conta_azul_config.conta_financeira` (obrigatório) |
-| `observacao` | `"Eskolare {code} ({payment_method.name})"` |
-- **Baixa de pedidos parcelados**: para cada entrada do JSONB com `payment_uid` = payment e `baixa_id` nulo:
-  1. se já houve tentativa, `GET .../parcelas/{id}/baixa` → se já existe, reaproveita o id (idempotência);
-  2. senão `POST .../parcelas/{id}/baixa`;
-  3. grava `baixa_id` na entrada (commit).
-- Valor da baixa = valor **da própria parcela** (a última inclui o ajuste de centavos).
-- No fim: `eskolare_payments.conta_azul_baixa_id` = id da **última** baixa + `status_envio = 'ENVIADO'`.
-- Elegíveis Passo 2: payments `authorized` com ao menos 1 entrada no JSONB da order com `baixa_id` nulo.
+### Vários pagamentos autorizados (RN-13)
+- Pedido com 2+ payments autorizados não ignorados e algum sem entrada não vai no envio geral (`aguardando_escolha`), mesmo que a order já esteja `ENVIADO`.
+- O usuário escolhe por payment em `EscolherPagamentos` (Dashboard e ícone Enviar de Pedidos): criar (`/sync/bulk`), não criar (`/payments/{uid}/ignorar`) ou decidir depois.
+- `GET /conta-azul/escolhas` (JWT): pedidos à espera, com os seus payments.
+
+### Baixa — não existe no sistema
+- Vale para Pix, boleto e cartão, à vista ou parcelado, em todas as telas. `receitas.py` não tem função de baixa e um teste garante isso.
+- O payment vira `ENVIADO` na **mesma transação** que grava os ids da entrada; se a criação falhar, recebe o `ERRO` e o motivo da order.
+- Order sem payment autorizado (cancelado/reembolsado): 1 entrada com `orders.total` e `payment_uid` nulo. Payment autorizado depois já está coberto por ela (`_conciliar_tardios`).
+- Entradas com vencimento passado aparecem como "Atrasado" no CA até a baixa manual.
+- `eskolare_payments.conta_azul_baixa_id` ficou sem uso.
 
 ### Máquina de estados (`status_envio`, default `PENDENTE_ENVIO`)
 `PENDENTE_ENVIO` → `ENVIANDO` → `ENVIADO` | `ERRO` | `VERIFICAR_MANUAL`
-- **Antes** das chamadas: `ENVIANDO` + `tentativas_envio += 1` (commit). Cada receita/baixa criada é gravada na hora (commit). Fim: `ENVIADO`. Erro: `ERRO` + `mensagem_erro` (texto técnico completo).
+- **Antes** das chamadas: `ENVIANDO` + `tentativas_envio += 1` (commit). Cada receita criada é gravada na hora (commit). Fim: `ENVIADO`. Erro: `ERRO` + `mensagem_erro` (texto técnico completo).
 - Linha encontrada em `ENVIANDO` no início do sync (processo morreu no meio):
-  - order e payment → `PENDENTE_ENVIO`, com a tentativa já contada: o próximo envio consulta o CA antes de criar (`recuperar_receita`, `buscar_baixa`).
+  - order e payment → `PENDENTE_ENVIO`, com a tentativa já contada: o próximo envio consulta o CA antes de criar (`recuperar_receita`).
   - `VERIFICAR_MANUAL` só quando o CA devolve um número de parcelas diferente do esperado.
 - `ERRO` é re-tentado automaticamente enquanto `tentativas_envio < 5` (`MAX_TENTATIVAS`).
 - Exceção à regra "1 commit por página": **1 commit por chamada ao CA** — efeito externo irreversível; perder o id = duplicar no CA.
@@ -120,7 +115,7 @@ Ao clicar "Sincronizar Conta Azul" no Dashboard:
 - `POST /sync/bulk` processa só os pagamentos escolhidos, com o mesmo lock, SSE e DRY_RUN. Respeita a data de corte; re-tenta `ERRO` sem limite de tentativas.
 - Order enviada em parte volta a `PENDENTE_ENVIO`; só vira `ENVIADO` quando todos os payments autorizados não ignorados têm receita.
 - `done.pulados`: `[{code, motivo}]` dos escolhidos que não puderam ir.
-- `status_envio = 'IGNORADO'` (só em payments): soft delete, fora das duas fases. Só antes de existir receita; exige sync parado (mesmo lock).
+- `status_envio = 'IGNORADO'` (só em payments): soft delete, nunca enviado. Só antes de existir receita; exige sync parado (mesmo lock).
   Grava mesmo em DRY_RUN e vale para os dois ambientes (a tabela é única).
 - Order com **todos** os payments ignorados não gera receita (não confundir com "order sem payment autorizado").
 - Restaurar → payment em `PENDENTE_ENVIO` e order `ENVIADO` reaberta.
@@ -132,11 +127,10 @@ Ao clicar "Sincronizar Conta Azul" no Dashboard:
 - Toda resposta não-2xx do CA → `conta_azul_log` (`_log_erro_ca`). Nunca logar tokens.
 
 ### DRY_RUN (`CONTA_AZUL_DRY_RUN=true`, default **true** se ausente)
-- **Zero** chamadas HTTP ao CA (nem token, nem GET de pessoas/baixas). Não exige conexão OAuth.
+- **Zero** chamadas HTTP ao CA (nem token, nem GET de pessoas). Não exige conexão OAuth.
 - `contatos.resolver` → contato já definido na identidade; senão `DRYRUN-CONTATO-{uuid}` (não grava).
-- `criar_evento_financeiro` / `realizar_baixa` → `logger.info("[DRY_RUN] ...", payload)` e retornam ids `DRYRUN-{uuid4}`.
-- **Não escreve** nada em `eskolare_orders`/`eskolare_payments`/`conta_azul_contato`. As entradas fake do JSONB ficam
-  em memória (`order_uid → [entradas]`) só para o Passo 2 simular as baixas.
+- `criar_evento_financeiro` → `logger.info("[DRY_RUN] ...", payload)` e retorna ids `DRYRUN-{uuid4}`.
+- **Não escreve** nada em `eskolare_orders`/`eskolare_payments`/`conta_azul_contato`. 
 - Lê normalmente `eskolare_products`/`conta_azul_config` (valida categoria e config de verdade).
 - Vale para o **sync**. Conectar, listar contas e sincronizar categorias são leituras no CA disparadas por clique e funcionam com DRY_RUN ativo.
 - Todos os eventos SSE levam `dry_run: true`; o Dashboard mostra o badge "🧪 DRY_RUN".
@@ -169,7 +163,7 @@ backend/app/services/conta_azul/
 ├── __init__.py
 ├── settings.py      # ContaAzulSettings (pydantic-settings, env_prefix="CONTA_AZUL_") + tabela()
 ├── auth.py          # OAuth, criptografia, _get_valid_access_token
-├── receitas.py      # HTTP do CA + contato, categoria, receita, baixa
+├── receitas.py      # HTTP do CA + categoria, receita em aberto
 ├── categorias.py    # mapa produto Eskolare → categoria (cache)
 ├── configuracoes.py # conta/categoria padrão, lista e sync de categorias
 ├── sync.py          # orquestrador 2 passes + SSE
@@ -218,8 +212,7 @@ Config por `ContaAzulSettings` (sem `load_dotenv`/`os.getenv` soltos). Logs sem 
 | `obter_ou_criar_contato` | **não** usar (match por nome) → `contatos.resolver` |
 | `criar_evento_financeiro(..., parcelas)` | copiar; N parcelas num único POST; retorna `(evento_id, [parcela_ids])`; DRY_RUN |
 | `listar_parcelas_evento(evento_id)` | copiar (fallback quando a resposta não traz todos os ids) |
-| `buscar_baixa(id_parcela)` | **novo**: `GET .../parcelas/{id}/baixa` → id ou `None`; DRY_RUN → `None` |
-| `realizar_baixa(...)` | `POST .../parcelas/{id}/baixa`; retorna `baixa_id`; DRY_RUN |
+| `realizar_baixa` | **não** copiar: a baixa é manual no CA |
 | `traduzir_erro_para_usuario` | copiar (mensagem amigável no SSE; `mensagem_erro` guarda o texto técnico) |
 | `definir_configuracao`, `listar_contas_financeiras`, `sincronizar_mapeamento_categorias` | reescritas em `configuracoes.py`: `salvar_configuracao`, `listar_contas_financeiras_ca`, `sincronizar_categorias_ca` |
 | `listar_categorias_receita`, `obter_nome_categoria_por_descricao`, `criar_evento_e_baixar`, `obter_parcela_conta_azul`, `atualizar_parcela_conta_azul`, `obter_uuid_categoria_padrao`, `buscar_parcela_por_referencia` | **não** copiar |
@@ -230,9 +223,7 @@ Config por `ContaAzulSettings` (sem `load_dotenv`/`os.getenv` soltos). Logs sem 
 - `_orders_elegiveis()` — `status IN ('invoiced','delivered') AND date_created >= :data_corte AND (status_envio = 'PENDENTE_ENVIO' OR (status_envio = 'ERRO' AND tentativas_envio < :max))`, `ORDER BY date_created`.
 - `_payments_autorizados(order_uids)` — 1 query com `order_uid = ANY(:uids) AND status = 'authorized'`.
 - `_enviar_order(order, payments)` — para cada payment sem entradas no JSONB: monta parcelas → `criar_evento_financeiro` → append no JSONB (commit).
-- `_payments_elegiveis()` — JOIN com `eskolare_orders`: `p.status = 'authorized'`, mesma regra de status/tentativas, e entrada do JSONB com `payment_uid = p.eskolare_uid` e `baixa_id` nulo.
-- `_baixar_payment(payment, entradas)` — loop pelas entradas do payment: `buscar_baixa` → `realizar_baixa` → grava `baixa_id` (commit).
-- `_sync_eventos()` — `starting` → `started{total_estimado, dry_run}` → `progress{fase, page, total_so_far, total_estimado, inseridos, erros, dry_run}` (a cada 10 itens e no fim de cada fase) → `done{total, inseridos, erros, receitas, baixas, aguardando, sem_mapeamento, dry_run, duracao_s}`.
+- `_sync_eventos()` — `starting` → `started{total_estimado, dry_run}` → `progress{page, total_so_far, total_estimado, inseridos, erros, dry_run}` (a cada 10 itens e no fim de cada fase) → `done{total, inseridos, receitas, parcelas, erros, sem_mapeamento, verificar_manual, aguardando_identidade, pulados, dry_run, duracao_s}`.
   Mesmas chaves do Eskolare → `useSyncStreamMutation`/`Progresso` funcionam sem mudança.
 - Lock de execução: `pg_try_advisory_lock(hashtext('ca_sync'))`; ocupado → SSE `error: "Sincronização já em andamento"`.
 - `sync_conta_azul()` (bloqueante, cron) e `sync_conta_azul_stream()` (SSE, trata `GeneratorExit` como em `payment_sync.py`). Reutiliza `_sse` de `eskolare/customer_sync.py`.
@@ -241,7 +232,7 @@ Config por `ContaAzulSettings` (sem `load_dotenv`/`os.getenv` soltos). Logs sem 
 ### `api/v1/conta_azul.py` — prefixo `/api/v1/conta-azul`
 | Método | Rota | Auth | Descrição |
 |---|---|---|---|
-| GET | `/status` | JWT | `{conectado, expira_em, ambiente, atualizado_em, dry_run, data_corte, config_ok, pendentes:{receitas, baixas}, erros:{receitas, baixas}, verificar_manual}` — não chama o CA |
+| GET | `/status` | JWT | `{conectado, expira_em, ambiente, atualizado_em, dry_run, data_corte, config_ok, pendentes, enviados, erros, verificar_manual, aguardando_identidade}` — não chama o CA |
 | GET | `/connect-url` | JWT | `{url}` (gera e salva `state`) |
 | GET | `/callback?code&state` | **sem JWT** (redirect do navegador vindo do CA) — protegido pelo `state` de uso único (10 min) | `exchange_code` → **302** para `{FRONTEND_URL}/dashboard?conta_azul=sucesso` (ou `=erro`) |
 | POST | `/disconnect` | JWT | apaga a credencial do ambiente atual → `{conectado: false}`; **403 em produção** (credencial compartilhada com o Streamlit) |
@@ -251,7 +242,7 @@ Config por `ContaAzulSettings` (sem `load_dotenv`/`os.getenv` soltos). Logs sem 
 | GET | `/configuracoes` | JWT | `{config, contas, categorias, aviso}`; CA desconectado → `contas: []` + `aviso` |
 | POST | `/configuracoes` | JWT | `{conta_financeira_id, categoria_id}`; categoria desconhecida → 422 |
 | POST | `/sync-categorias` | JWT | `{atualizadas}`; desconectado → 409, erro do CA → 502 |
-| POST | `/sync/bulk` | JWT | `{payment_uids: [1..500]}` → SSE (também no envio individual) |
+| POST | `/sync/bulk` | JWT | `{payment_uids, order_uids}` (1+; `order_uids` só sem payment autorizado) → SSE |
 | GET | `/contatos?search=` | JWT | mín. 3 letras → `[{id, nome, cpf, emails, ativo}]`; 409/502 |
 | GET | `/empresa` | JWT | empresa dona da conexão, mostrada antes de enviar |
 | POST | `/payments/{uid}/ignorar`, `/payments/{uid}/restaurar` | JWT | 404 inexistente, 409 já enviado ou sync em andamento |
@@ -278,9 +269,9 @@ Em `/api/v1/eskolare` (todas com JWT):
 - Frontend nunca chama `api-v2.contaazul.com` (só o redirect de login do OAuth, que é navegação).
 
 ### Telas
-- `pages/Dashboard.tsx`: `FluxoCard` em 3 passos: baixar tudo (clientes → pedidos → pagamentos → produtos, para na 1ª falha), revisar, enviar todos os pendentes (com confirmação).
+- `pages/Dashboard.tsx`: `FluxoCard` em 3 passos: baixar tudo (clientes → pedidos → pagamentos → produtos, para na 1ª falha), revisar, enviar todos os pendentes (com confirmação), sempre em aberto.
 - `pages/Payments.tsx` e `pages/Orders.tsx`: seleção + barra de envio (`BulkActionBar`), ações por linha (`AcoesLinha`) e `IdentidadeModal`, via `useEnvioContaAzul`.
-  Um pedido age sobre todos os seus pagamentos autorizados (`pagamentos_envio`); pedido sem pagamento autorizado só vai no envio geral.
+  Um pedido age sobre todos os seus pagamentos autorizados (`pagamentos_envio`); sem nenhum, envia o próprio pedido (entrada com o total).
 - `pages/Customers.tsx`: ✓/✗ no Sophia e no Conta Azul, origem, vínculo no CA e edição do contato.
   - `GET /eskolare/customers?search&origem` → cada item com `nome_pedido, sophia, conta_azul, origem, contato_ca`; `resumo` com `por_origem` e `confirmados`.
   - Presença: nome normalizado (cadastro ou pedido); no Sophia (`student_responsible`), também e-mail. `conta_azul` lê sempre `conta_azul_contato` (produção).
@@ -293,7 +284,7 @@ Em `/api/v1/eskolare` (todas com JWT):
 ## Testes
 - `test_receitas.py`: `escolher_categoria` (maior linha; sem linhas → padrão; sem mapeamento → `mapeado=False`); `montar_descricao` (≤ 200, corta título inteiro, `(+X itens)`); `montar_parcelas` (N=1; N=3 com resíduo na última; soma = valor; 31/01 → 28/02); `metodo_pagamento_ca`; payload de receita com N parcelas e baixa (`httpx.MockTransport`); 401 → refresh + retry; 400 no doc → recria sem doc; DRY_RUN sem HTTP.
 - `test_auth.py`: cache válido não toca o banco; lock ocupado → espera limitada → `ContaAzulAuthError`; `_refresh_token` 400 → `ContaAzulAuthError`.
-- `test_conta_azul_sync.py`: sequência SSE; order com 2 payments → 2 receitas e JSONB com N₁+N₂ entradas; falha no 2º payment → `ERRO` com o 1º preservado; baixa pula parcela já baixada (`buscar_baixa`); `ContaAzulAuthError` aborta sem marcar `ERRO`; **DRY_RUN: 0 chamadas HTTP e 0 UPDATE em `eskolare_*`**; nenhuma query cita `payment_match`/`sophia_lancamento`.
+- `test_conta_azul_sync.py`: sequência SSE; order com 2 payments → 2 receitas e JSONB com N₁+N₂ entradas; falha no 2º payment → `ERRO` com o 1º preservado; nenhum código do envio dá baixa; `ContaAzulAuthError` aborta sem marcar `ERRO`; **DRY_RUN: 0 chamadas HTTP e 0 UPDATE em `eskolare_*`**; nenhuma query cita `payment_match`/`sophia_lancamento`.
 
 ## Tarefas
 - [x] Criar `SPEC_CONTA_AZUL.md`
@@ -311,10 +302,10 @@ Em `/api/v1/eskolare` (todas com JWT):
 ## Verificação manual
 1. `curl -N -X POST -H "Authorization: Bearer $JWT" localhost:8000/api/v1/conta-azul/sync/stream` com DRY_RUN → eventos SSE, `[DRY_RUN]` nos logs, `SELECT COUNT(*) FROM eskolare_orders WHERE status_envio <> 'PENDENTE_ENVIO' OR conta_azul_parcelas <> '[]'` = 0.
 2. Conectar pelo Dashboard → `/status.conectado = true`.
-3. Real (DRY_RUN=false, corte restrito): receitas com N parcelas e baixas no CA; `conta_azul_parcelas`/`conta_azul_baixa_id` preenchidos.
+3. Real (DRY_RUN=false, corte restrito): receitas com N parcelas em aberto no CA; `conta_azul_parcelas` preenchido.
 4. Rodar de novo → 0 novos envios (idempotência).
 
 ## Fora de escopo (fase 2)
-- Order cancelada/estornada depois de enviada; payment `refunded` após baixa (estorno no CA).
-- Baixa das parcelas de cartão nas datas reais de repasse da operadora (MVP: todas na `date_paid`); taxas do gateway (`taxa`).
+- Order cancelada/estornada depois de enviada; payment `refunded` depois do envio (estorno no CA).
+- Mostrar no sistema quais parcelas já foram baixadas à mão no CA; taxas do gateway.
 - Conciliação Sophia (`payment_match`).

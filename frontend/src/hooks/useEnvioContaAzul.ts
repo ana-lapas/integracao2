@@ -4,27 +4,25 @@ import { toast } from 'sonner';
 import { api } from '../lib/api';
 import { mensagemErro } from '../lib/apiError';
 import { avisarEnvio, plural } from '../lib/envioResultado';
+import type { LinhaEnvio } from '../lib/envioStatus';
 import { useSyncStreamMutation } from './useSyncStreamMutation';
 import { CONTA_AZUL_STATUS_KEY, useContaAzulStatus, useDestinoEnvio } from './useContaAzulStatus';
 
 const INVALIDATE = ['payments', 'orders', 'customers', CONTA_AZUL_STATUS_KEY];
 const MAX_ENVIO = 500;   // limite do endpoint /sync/bulk
 
-/** Linha da tabela e os pagamentos que ela representa (1 em Pagamentos, 1+ em Pedidos). */
-export interface LinhaEnvio { id: string; uids: string[]; }
-
-/** Seleção, envio e ignorar/restaurar, iguais em Pedidos e Pagamentos. `unidade`: ['pagamento', 'pagamentos']. */
+/** Seleção, envio (RN-02: só cria entradas em aberto) e ignorar/restaurar (RN-09), iguais em Pedidos e Pagamentos. `unidade`: ['pagamento', 'pagamentos']. */
 export function useEnvioContaAzul([um, varios]: readonly [string, string]) {
   const qc = useQueryClient();
   const status = useContaAzulStatus();
   const destino = useDestinoEnvio();
-  const { mutation: envio, progress } = useSyncStreamMutation<{ payment_uids: string[] }>('/api/v1/conta-azul/sync/bulk', INVALIDATE);
-  const [marcados, setMarcados] = useState<ReadonlyMap<string, string[]>>(new Map());   // mantidos ao trocar de página
+  const { mutation: envio, progress } = useSyncStreamMutation<{ payment_uids: string[]; order_uids: string[] }>('/api/v1/conta-azul/sync/bulk', INVALIDATE);
+  const [marcados, setMarcados] = useState<ReadonlyMap<string, LinhaEnvio>>(new Map());   // mantidos ao trocar de página
   const dryRun = status.data?.dry_run ?? false;
 
   const marcar = (linhas: LinhaEnvio[], ligar: boolean) => setMarcados(m => {
     const novo = new Map(m);
-    linhas.forEach(l => (ligar ? novo.set(l.id, l.uids) : novo.delete(l.id)));
+    linhas.forEach(l => (ligar ? novo.set(l.id, l) : novo.delete(l.id)));
     return novo;
   });
   const limpar = () => setMarcados(new Map());
@@ -33,8 +31,8 @@ export function useEnvioContaAzul([um, varios]: readonly [string, string]) {
     const uids = linhas.flatMap(l => l.uids);
     if (uids.length > MAX_ENVIO) { toast.error(`Selecione no máximo ${MAX_ENVIO} pagamentos por envio.`); return; }
     const alvo = plural(linhas.length, um, varios);
-    if (!window.confirm(dryRun ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?`)) return;
-    envio.mutate({ payment_uids: uids }, {
+    if (!window.confirm(dryRun ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?\n\nAs entradas são criadas em aberto. A baixa é feita por você no Conta Azul.`)) return;
+    envio.mutate({ payment_uids: uids, order_uids: linhas.flatMap(l => l.pedidos ?? []) }, {
       onSuccess: (d) => { marcar(linhas, false); avisarEnvio(d, alvo, linhas.length > 1); },
       onError: (e) => toast.error(`Falha no envio: ${e.message}`),
     });

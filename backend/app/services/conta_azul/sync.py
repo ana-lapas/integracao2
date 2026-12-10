@@ -1,17 +1,19 @@
-"""Orquestrador Eskolare → Conta Azul (2 passes, SSE).
+"""Orquestrador Eskolare → Conta Azul (SSE). Regras de negócio (RN-xx): ver conta_azul/__init__.py.
 
-Passo 1 (receitas): cada payment `authorized` de uma order elegível vira 1 conta a
-receber com N parcelas (N = installments). Entradas gravadas em
-`eskolare_orders.conta_azul_parcelas` logo após cada POST.
-Passo 2 (baixas): cada parcela sem `baixa_id` recebe a baixa (GET antes do POST).
+Cada payment `authorized` de uma order elegível vira 1 conta a receber com N parcelas
+EM ABERTO (N = installments) (RN-03). Order sem payment autorizado vira 1 entrada com o total (RN-04).
+Ids gravados em `eskolare_orders.conta_azul_parcelas` logo após cada POST.
 
-Com `payment_uids`, processa só os pagamentos escolhidos na tela (mesmo lock e SSE).
-Pagamentos IGNORADO nunca são enviados. Pedido só gera receita se o cliente tiver identidade
-confirmada (tela Identidades).
+NUNCA dá baixa (RN-02): a plataforma desconta uma taxa por parcela, então o valor recebido difere
+do lançado e a baixa é feita à mão no Conta Azul.
+
+Envio manual: só os pagamentos/pedidos escolhidos na tela (mesmo lock e SSE).
+Pagamentos IGNORADO nunca são enviados (RN-09). Pedido só gera receita se o cliente tiver
+identidade confirmada (RN-07).
 
 Lê só eskolare_orders / eskolare_payments (+ tabelas de apoio do CA).
 Commit por chamada ao CA (exceção documentada à regra de lote: perder um id
-retornado pelo CA = duplicar receita/baixa). Em DRY_RUN nada é gravado.
+retornado pelo CA = duplicar receita). Em DRY_RUN nada é gravado.
 Ver SPEC_CONTA_AZUL.md.
 """
 import json
@@ -34,10 +36,10 @@ from .settings import get_settings, tabela
 
 logger = logging.getLogger("conta_azul.sync")
 
-MAX_TENTATIVAS = 5
+MAX_TENTATIVAS = 5                                       # só no envio geral; o manual re-tenta sempre
 PROGRESSO_A_CADA = 10
 LOCK_SYNC = "ca_sync"
-STATUS_ORDER_ELEGIVEIS = ("invoiced", "delivered")
+STATUS_ORDER_ELEGIVEIS = ("invoiced", "delivered")       # RN-01: faturado ou entregue
 
 # Estados em que o item entra no sync: pendente, ou erro com tentativas sobrando
 _FILTRO_RETRY = "(status_envio = 'PENDENTE_ENVIO' OR (status_envio = 'ERRO' AND tentativas_envio < :max))"
@@ -45,6 +47,7 @@ _FILTRO_RETRY = "(status_envio = 'PENDENTE_ENVIO' OR (status_envio = 'ERRO' AND 
 _COLUNAS_ORDER = """eskolare_uid, order_number, customer_name, customer_cpf, customer_email, total, groups,
            date_authorized, date_created, status_envio, tentativas_envio, conta_azul_parcelas"""
 
+# RN-01: status elegível e data de corte
 SQL_ORDERS = text(f"""
     SELECT {_COLUNAS_ORDER}
     FROM public.eskolare_orders
@@ -65,7 +68,16 @@ SQL_SELECIONADOS = text("""
     WHERE p.eskolare_uid = ANY(CAST(:uids AS uuid[]))
 """)
 
-# Inclui os IGNORADO: sem eles, um pedido todo ignorado pareceria "sem pagamento"
+# RN-04: pedido escolhido na tela que não tem payment autorizado (os demais vão pelos payments)
+SQL_ORDERS_SELECIONADAS = text("""
+    SELECT o.eskolare_uid, o.order_number AS code, 'authorized' AS status, o.status_envio, o.eskolare_uid AS order_uid,
+           o.status AS order_status, o.status_envio AS order_envio, o.date_created >= :corte AS no_corte,
+           EXISTS (SELECT 1 FROM public.eskolare_payments p
+                   WHERE p.order_uid = o.eskolare_uid AND p.status = 'authorized') AS tem_payment
+    FROM public.eskolare_orders o WHERE o.eskolare_uid = ANY(CAST(:uids AS uuid[]))
+""")
+
+# RN-03: só `authorized` vira receita. RN-09: inclui os IGNORADO, porque sem eles, um pedido todo ignorado pareceria "sem pagamento"
 SQL_PAYMENTS_DAS_ORDERS = text("""
     SELECT eskolare_uid, order_uid, code, amount, installments, installment_amount, payment_method, date_paid,
            status_envio
@@ -74,15 +86,23 @@ SQL_PAYMENTS_DAS_ORDERS = text("""
     ORDER BY code
 """)
 
-SQL_PAYMENTS_PARA_BAIXA = text(f"""
-    SELECT p.eskolare_uid, p.order_uid, p.code, p.payment_method, p.date_paid, p.status_envio,
-           p.tentativas_envio, o.order_number
-    FROM public.eskolare_payments p
-    JOIN public.eskolare_orders o ON o.eskolare_uid = p.order_uid
-    WHERE p.status = 'authorized' AND {_FILTRO_RETRY.replace('status_envio', 'p.status_envio').replace('tentativas_envio', 'p.tentativas_envio')}
-      AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.conta_azul_parcelas) e
-                  WHERE e->>'payment_uid' = p.eskolare_uid::text AND e->>'baixa_id' IS NULL)
-    ORDER BY o.date_created, p.code
+# RN-13: pedidos com 2+ payments autorizados não ignorados e algum sem entrada (ENVIADO = entrada criada).
+# Sem filtro de status da order: ela pode já estar ENVIADO quando o novo payment chega.
+_FROM_ESCOLHA = """
+    FROM public.eskolare_orders o
+    JOIN public.eskolare_payments p ON p.order_uid = o.eskolare_uid AND p.status = 'authorized' AND p.status_envio <> 'IGNORADO'
+    WHERE o.status IN ('invoiced', 'delivered') AND o.date_created >= :corte AND o.status_envio <> 'VERIFICAR_MANUAL'
+      AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(o.conta_azul_parcelas) e WHERE e->>'payment_uid' IS NULL)
+    GROUP BY o.eskolare_uid, o.order_number, o.customer_name, o.total, o.date_created
+    HAVING COUNT(*) > 1 AND BOOL_OR(p.status_envio <> 'ENVIADO')
+"""
+SQL_ESCOLHAS = text(f"""
+    SELECT o.eskolare_uid, o.order_number, o.customer_name, o.total,
+           jsonb_agg(jsonb_build_object(
+               'uid', p.eskolare_uid, 'code', p.code, 'amount', p.amount, 'installments', p.installments,
+               'installment_amount', p.installment_amount, 'forma', p.payment_method->>'name', 'date_paid', p.date_paid,
+               'status_envio', p.status_envio, 'mensagem_erro', p.mensagem_erro) ORDER BY p.date_paid, p.code) AS pagamentos
+    {_FROM_ESCOLHA} ORDER BY o.date_created
 """)
 
 _TABELAS = {"order": "eskolare_orders", "payment": "eskolare_payments"}
@@ -111,15 +131,14 @@ class _Ctx:
     conta_id: str
     categoria_padrao: str | None
     stats: dict = field(default_factory=lambda: {
-        "receitas": 0, "baixas": 0, "erros": 0, "aguardando": 0, "sem_mapeamento": 0, "verificar_manual": 0,
-        "aguardando_identidade": 0})
-    # Envio manual: só estes payments. None = sync geral
+        "receitas": 0, "parcelas": 0, "erros": 0, "sem_mapeamento": 0, "verificar_manual": 0,
+        "aguardando_identidade": 0, "aguardando_escolha": 0})
+    # Envio manual: só estes payments (e estas orders sem payment). None = sync geral
     selecionados: set[str] | None = None
+    orders_avulsas: set[str] = field(default_factory=set)
     # {e-mail: pessoa} das identidades confirmadas pelo usuário
     identidades: dict[str, dict] = field(default_factory=dict)
     pulados: list[dict] = field(default_factory=list)
-    # DRY_RUN: entradas fake por order (o banco não é tocado)
-    memoria: dict[str, list[dict]] = field(default_factory=dict)
     # Cache só desta execução: {identidade: contato} (a mesma pessoa tem vários pedidos)
     _contatos: dict[str, str] = field(default_factory=dict)
 
@@ -146,10 +165,12 @@ def _marcar(ctx: _Ctx, entidade: str, uid: Any, status: str, msg: str | None = N
         s.commit()
 
 
-def _salvar_parcelas(ctx: _Ctx, order_uid: Any, entradas: list[dict], descricao: str | None = None) -> None:
-    """Grava o JSONB inteiro + ids da 1ª parcela (atalho para buscas)."""
+def _salvar_parcelas(ctx: _Ctx, order_uid: Any, entradas: list[dict], descricao: str, payment_uid: str | None) -> None:
+    """Grava o JSONB + ids da 1ª parcela e, na mesma transação, marca o payment como ENVIADO.
+
+    ENVIADO = entrada criada em aberto, não "recebido" (RN-02).
+    """
     if ctx.dry_run:
-        ctx.memoria[str(order_uid)] = entradas
         return
     primeira = entradas[0] if entradas else {}
     with SessionLocal() as s:
@@ -161,23 +182,31 @@ def _salvar_parcelas(ctx: _Ctx, order_uid: Any, entradas: list[dict], descricao:
             WHERE eskolare_uid = :uid
         """), {"j": json.dumps(entradas, default=str), "ev": primeira.get("evento_id"),
                "p": primeira.get("parcela_id"), "d": descricao, "uid": str(order_uid)})
+        if payment_uid:
+            s.execute(text("UPDATE public.eskolare_payments SET status_envio = 'ENVIADO', mensagem_erro = NULL, "
+                           "conta_azul_ambiente = :amb WHERE eskolare_uid = :uid"), {"amb": ctx.ambiente, "uid": payment_uid})
         s.commit()
 
 
-def _ler_parcelas(ctx: _Ctx, order_uid: Any) -> list[dict]:
-    """Entradas atuais do JSONB (relidas do banco: outro payment da mesma order pode ter mudado)."""
-    if ctx.dry_run:
-        return ctx.memoria.get(str(order_uid), [])
+def _conciliar_tardios(ambiente: str) -> None:
+    """RN-04: payment autorizado DEPOIS de a order ter sido enviada pelo total: já está coberto por aquela entrada."""
     with SessionLocal() as s:
-        return s.execute(text("SELECT conta_azul_parcelas FROM public.eskolare_orders WHERE eskolare_uid = :u"),
-                         {"u": str(order_uid)}).scalar() or []
+        n = s.execute(text("""
+            UPDATE public.eskolare_payments p SET status_envio = 'ENVIADO', mensagem_erro = NULL, conta_azul_ambiente = :amb
+            FROM public.eskolare_orders o
+            WHERE o.eskolare_uid = p.order_uid AND p.status = 'authorized' AND p.status_envio IN ('PENDENTE_ENVIO', 'ERRO')
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.conta_azul_parcelas) e WHERE e->>'payment_uid' IS NULL)
+        """), {"amb": ambiente}).rowcount
+        s.commit()
+    if n:
+        logger.info("[sync_ca] %d payments já cobertos pela entrada do pedido", n)
 
 
 def _recuperar_enviando() -> None:
-    """Itens presos em ENVIANDO (processo morreu no meio). Só roda com o lock na mão.
+    """RN-10: itens presos em ENVIANDO (processo morreu no meio). Só roda com o lock na mão.
 
     A tentativa já foi contada, então o próximo envio consulta o CA antes de criar
-    (recuperar_receita / buscar_baixa) e não duplica.
+    (recuperar_receita) e não duplica.
     """
     with SessionLocal() as s:
         n_o = s.execute(text("""
@@ -185,15 +214,13 @@ def _recuperar_enviando() -> None:
                 mensagem_erro = 'Envio interrompido: a próxima tentativa confere no Conta Azul antes de criar.'
             WHERE status_envio = 'ENVIANDO'
         """)).rowcount
-        n_p = s.execute(text("UPDATE public.eskolare_payments SET status_envio = 'PENDENTE_ENVIO' "
-                             "WHERE status_envio = 'ENVIANDO'")).rowcount
         s.commit()
-    if n_o or n_p:
-        logger.warning("[sync_ca] recuperados → PENDENTE_ENVIO: %d orders, %d payments", n_o, n_p)
+    if n_o:
+        logger.warning("[sync_ca] recuperadas → PENDENTE_ENVIO: %d orders", n_o)
 
 
 def _exigir_mesmo_ambiente(ambiente: str) -> None:
-    """Os pedidos são únicos, mas há 2 contas no CA. Enviado no teste ≠ enviado na produção."""
+    """RN-11: os pedidos são únicos, mas há 2 contas no CA. Enviado no teste ≠ enviado na produção."""
     with SessionLocal() as s:
         outro = s.execute(text("""
             SELECT conta_azul_ambiente FROM public.eskolare_orders
@@ -206,7 +233,7 @@ def _exigir_mesmo_ambiente(ambiente: str) -> None:
             "Antes de enviar a outra conta, rode o SQL de virada (migrations/virada_producao.sql).")
 
 
-# --- passo 1: receitas ----------------------------------------------------------------------
+# --- receitas ----------------------------------------------------------------------
 def _carregar_orders(corte) -> list[dict]:
     with SessionLocal() as s:
         return [dict(r) for r in s.execute(SQL_ORDERS, {"corte": corte, "max": MAX_TENTATIVAS}).mappings()]
@@ -220,28 +247,32 @@ def _carregar_orders_por_uid(uids: list[str]) -> list[dict]:
 
 
 def _motivo_pulado(p: dict) -> str | None:
-    """Por que um pagamento escolhido na tela não pode ser enviado (None = pode)."""
-    if p["status_envio"] == "IGNORADO":
+    """Por que um pagamento (ou pedido avulso) escolhido na tela não pode ser enviado (None = pode)."""
+    if p.get("tem_payment"):                              # RN-03: cada pagamento gera a sua receita
+        return "pedido tem pagamento autorizado: envie pelos pagamentos"
+    if p["status_envio"] == "IGNORADO":                   # RN-09
         return "ignorado"
-    if p["status_envio"] == "ENVIADO":
+    if p["status_envio"] == "ENVIADO":                    # RN-10
         return "já enviado"
     if p["status"] != "authorized":
         return "pagamento não autorizado"
     if not p["order_uid"] or p["order_status"] is None:
         return "pedido ainda não sincronizado"
-    if p["order_status"] not in STATUS_ORDER_ELEGIVEIS:
+    if p["order_status"] not in STATUS_ORDER_ELEGIVEIS:   # RN-01
         return "pedido não faturado nem entregue"
-    if not p["no_corte"]:
+    if not p["no_corte"]:                                 # RN-01
         return "pedido anterior à data de corte"
     if "VERIFICAR_MANUAL" in (p["status_envio"], p["order_envio"]):
         return "precisa de verificação manual no Conta Azul"
     return None
 
 
-def _classificar_selecionados(uids: list[str], corte) -> tuple[list[dict], list[dict]]:
-    """(payments que podem ser enviados, [{code, motivo}] dos pulados)."""
+def _classificar_selecionados(uids: list[str], corte, sql=SQL_SELECIONADOS) -> tuple[list[dict], list[dict]]:
+    """(itens que podem ser enviados, [{code, motivo}] dos pulados). `sql`: payments ou orders avulsas."""
+    if not uids:
+        return [], []
     with SessionLocal() as s:
-        rows = [dict(r) for r in s.execute(SQL_SELECIONADOS, {"uids": uids, "corte": corte}).mappings()]
+        rows = [dict(r) for r in s.execute(sql, {"uids": uids, "corte": corte}).mappings()]
     aptos, pulados = [], []
     for r in rows:
         motivo = _motivo_pulado(r)
@@ -255,37 +286,50 @@ def _classificar_selecionados(uids: list[str], corte) -> tuple[list[dict], list[
 
 
 def _sem_receita(order: dict, payments: list[dict]) -> list[dict]:
+    """RN-10: payments ainda sem entrada. RN-04: `payment_uid` nulo = order enviada pelo total, cobre qualquer payment."""
     feitos = {e.get("payment_uid") for e in order.get("conta_azul_parcelas") or []}
-    return [p for p in payments if str(p["eskolare_uid"]) not in feitos]
+    return [] if None in feitos else [p for p in payments if str(p["eskolare_uid"]) not in feitos]
+
+
+def _exige_escolha(order: dict, ativos: list[dict]) -> bool:
+    """RN-13: 2+ payments autorizados e algum sem entrada → quem decide é o usuário."""
+    return len(ativos) > 1 and bool(_sem_receita(order, ativos))
 
 
 def _planejar(ctx: _Ctx, orders: list[dict], por_order: dict[str, list]) -> list[tuple[dict, list[dict], bool]]:
-    """(order, payments a enviar, parcial) de cada order que entra no passo 1.
+    """(order, payments a enviar, parcial) de cada order a processar.
 
-    - IGNORADO nunca entra; order com TODOS os payments ignorados é descartada
-      (não pode cair na regra "sem payment", que cria receita com o total).
-    - Envio manual: só os selecionados. `parcial` = ainda sobra payment sem receita
-      na order, então ela não pode virar ENVIADO.
+    - RN-07: cliente sem identidade confirmada fica de fora, sem virar erro nem gastar tentativa.
+    - RN-09: IGNORADO nunca entra; order com TODOS os payments ignorados é descartada
+      (não pode cair na RN-04, que cria receita com o total).
+    - RN-13: no envio geral, order com vários payments espera a escolha do usuário.
+    - Envio manual: só os selecionados (a seleção É a escolha). `parcial` = ainda sobra payment sem receita
+      na order, então ela não pode virar ENVIADO (RN-03).
     """
     plano = []
     for o in orders:
         todos = por_order.get(str(o["eskolare_uid"]), [])
         ativos = [p for p in todos if p.get("status_envio") != "IGNORADO"]
-        if todos and not ativos:
+        if todos and not ativos:                 # RN-09: todos ignorados
             continue
-        # Sem identidade não cria receita. Order já com todas as receitas segue (só fecha o estado)
+        # RN-07: sem identidade não cria receita. Order já com todas as receitas segue (só fecha o estado)
         if ctx.pessoa(o) is None and (_sem_receita(o, ativos) or not ativos):
             alvo = ativos if ctx.selecionados is None else [p for p in ativos if str(p["eskolare_uid"]) in ctx.selecionados]
+            if not ativos and ctx.selecionados is not None:
+                alvo = [{"eskolare_uid": None, "code": o["order_number"]}]
             if _sem_receita(o, alvo) or not ativos:
                 ctx.stats["aguardando_identidade"] += 1
                 if ctx.selecionados is not None:
                     ctx.pulados += [{"code": p["code"], "motivo": "identidade do cliente não confirmada"} for p in alvo]
             continue
-        if ctx.selecionados is None:
+        if ctx.selecionados is None and _exige_escolha(o, ativos):
+            ctx.stats["aguardando_escolha"] += 1
+            continue
+        if ctx.selecionados is None or (not todos and str(o["eskolare_uid"]) in ctx.orders_avulsas):
             plano.append((o, ativos, False))
             continue
         escolhidos = [p for p in ativos if str(p["eskolare_uid"]) in ctx.selecionados]
-        if not _sem_receita(o, escolhidos):      # receita já existe: só falta a baixa (passo 2)
+        if not _sem_receita(o, escolhidos):      # entrada já existe
             continue
         outros = [p for p in ativos if str(p["eskolare_uid"]) not in ctx.selecionados]
         plano.append((o, escolhidos, bool(_sem_receita(o, outros))))
@@ -303,30 +347,35 @@ def _payments_por_order(order_uids: list[str]) -> dict[str, list]:
     return agrupado
 
 
-def _enviar_order(ctx: _Ctx, order: dict, payments: list[dict]) -> None:
-    """Cria 1 receita (N parcelas) para cada payment da order que ainda não tem entradas."""
+def _enviar_order(ctx: _Ctx, order: dict, payments: list[dict], enviados: set) -> None:
+    """Cria 1 receita em aberto (N parcelas) para cada payment da order que ainda não tem entrada.
+
+    As parcelas ficam EM ABERTO no CA: não acrescentar baixa aqui (RN-02).
+    """
     entradas: list[dict] = list(order.get("conta_azul_parcelas") or [])
-    ja_enviados = {e.get("payment_uid") for e in entradas}
-    if not payments:   # order sem payment autorizado: 1 receita à vista com o total, sem baixa
+    if not payments and entradas:   # RN-04: payment estornado depois do envio, a entrada dele já existe
+        return
+    if not payments:   # RN-04: sem payment autorizado, 1 entrada com o total
         payments = [{"eskolare_uid": None, "code": order["order_number"], "amount": order["total"],
                      "installments": 1, "installment_amount": None, "payment_method": None}]
-    alvos = [p for p in payments if (str(p["eskolare_uid"]) if p["eskolare_uid"] else None) not in ja_enviados]
+    alvos = _sem_receita(order, payments)
     if not alvos:
         return
 
     desc_order = ca.montar_descricao(order["customer_name"], order["order_number"], order["groups"])
+    # RN-06: uma categoria para o pedido inteiro, a do item mais caro
     categoria, mapeado = ca.escolher_categoria(
         order["groups"], ctx.categoria_padrao, mapear=categorias.obter_uuid_produto_eskolare)
     if not mapeado:
         ctx.stats["sem_mapeamento"] += 1
-    id_cliente = ctx.contato(ctx.pessoa(order))
+    id_cliente = ctx.contato(ctx.pessoa(order))            # RN-08: 1 contato por pessoa
     data_base = ca.data_local(order["date_authorized"] or order["date_created"])
 
-    for p in alvos:
+    for p in alvos:                                        # RN-03: 1 receita por payment
         parcelas = ca.montar_parcelas(p["amount"], p["installments"], p["installment_amount"], data_base)
         metodo = ca.metodo_pagamento_ca(p["payment_method"])
         referencia = f"ESK-{p['code']}"
-        # Houve tentativa antes: a receita pode existir no CA sem termos salvo os ids
+        # RN-10: houve tentativa antes, a receita pode existir no CA sem termos salvo os ids
         achada = ca.recuperar_receita(referencia, order["order_number"], parcelas) if order.get("tentativas_envio") else None
         evento_id, parcela_ids = achada or ca.criar_evento_financeiro(
             data_competencia=data_base, valor=Decimal(p["amount"]),
@@ -340,10 +389,12 @@ def _enviar_order(ctx: _Ctx, order: dict, payments: list[dict]) -> None:
             "payment_uid": payment_uid, "payment_code": p["code"], "evento_id": evento_id,
             "parcela_id": pid, "numero": parc["numero"], "total_parcelas": parc["total_parcelas"],
             "vencimento": parc["vencimento"].isoformat(), "valor": str(parc["valor"]),
-            "metodo": metodo, "baixa_id": None,
+            "metodo": metodo,
         } for parc, pid in zip(parcelas, parcela_ids)]
-        _salvar_parcelas(ctx, order["eskolare_uid"], entradas, desc_order)   # commit por receita
+        _salvar_parcelas(ctx, order["eskolare_uid"], entradas, desc_order, payment_uid)   # commit por receita
+        enviados.add(payment_uid)
         ctx.stats["receitas"] += 1
+        ctx.stats["parcelas"] += len(parcelas)
         logger.info("[sync_ca] receita order=%s payment=%s parcelas=%d valor=%s",
                     order["order_number"], p["code"], len(parcelas), p["amount"])
 
@@ -354,27 +405,33 @@ def _processar_order(ctx: _Ctx, order: dict, payments: list[dict], parcial: bool
     `parcial`: a order ainda tem payments a enviar → volta a PENDENTE_ENVIO.
     """
     anterior = order["status_envio"]
+    enviados: set = set()      # payments com entrada criada nesta execução
+
+    def falhar(status: str, msg: str, delta: int = 0) -> None:
+        """Order e payments ainda sem entrada ficam com o mesmo estado e motivo."""
+        _marcar(ctx, "order", order["eskolare_uid"], status, msg[:4000], delta_tentativas=delta)
+        for p in _sem_receita(order, payments):
+            if str(p["eskolare_uid"]) not in enviados:
+                _marcar(ctx, "payment", p["eskolare_uid"], status, msg[:4000])
+
     _marcar(ctx, "order", order["eskolare_uid"], "ENVIANDO", delta_tentativas=1)
     try:
-        _enviar_order(ctx, order, payments)
+        _enviar_order(ctx, order, payments, enviados)
     except ContaAzulAuthError:
         _marcar(ctx, "order", order["eskolare_uid"], anterior, delta_tentativas=-1)   # não conta como erro
         raise
-    except contatos.RevisarIdentidadeError as exc:   # depende do usuário: não gasta tentativa
+    except contatos.RevisarIdentidadeError as exc:   # RN-08: depende do usuário, não gasta tentativa
         logger.warning("[sync_ca] order=%s: %s", order["order_number"], exc)
-        _marcar(ctx, "order", order["eskolare_uid"], "ERRO", str(exc), delta_tentativas=-1)
+        falhar("ERRO", str(exc), delta=-1)
         ctx.stats["erros"] += 1
-        ctx.stats["aguardando"] += len(payments)
     except ca.RespostaIncompletaError as exc:
         logger.error("[sync_ca] order=%s resposta incompleta: %s", order["order_number"], exc)
-        _marcar(ctx, "order", order["eskolare_uid"], "VERIFICAR_MANUAL", str(exc))
+        falhar("VERIFICAR_MANUAL", str(exc))
         ctx.stats["verificar_manual"] += 1
-        ctx.stats["aguardando"] += len(payments)
     except Exception as exc:
         logger.error("[sync_ca] order=%s falhou: %s", order["order_number"], exc)
-        _marcar(ctx, "order", order["eskolare_uid"], "ERRO", str(exc)[:4000])
+        falhar("ERRO", str(exc))
         ctx.stats["erros"] += 1
-        ctx.stats["aguardando"] += len(payments)
     else:
         if parcial:
             _marcar(ctx, "order", order["eskolare_uid"], "PENDENTE_ENVIO", delta_tentativas=-1)
@@ -382,67 +439,12 @@ def _processar_order(ctx: _Ctx, order: dict, payments: list[dict], parcial: bool
             _marcar(ctx, "order", order["eskolare_uid"], "ENVIADO")
 
 
-# --- passo 2: baixas ---------------------------------------------------------------------
-def _baixar_payment(ctx: _Ctx, payment: dict) -> None:
-    """Baixa cada parcela pendente. Se já houve tentativa, consulta antes de criar (idempotente)."""
-    entradas = _ler_parcelas(ctx, payment["order_uid"])
-    uid = str(payment["eskolare_uid"])
-    pendentes = [e for e in entradas if e.get("payment_uid") == uid and not e.get("baixa_id")]
-    data_pg = ca.data_local(payment["date_paid"])
-    metodo = ca.metodo_pagamento_ca(payment["payment_method"])
-    nome_metodo = (payment["payment_method"] or {}).get("name") or "-"
-    ultima = None
-    for e in pendentes:
-        existente = ca.buscar_baixa(e["parcela_id"]) if payment.get("tentativas_envio") else None
-        baixa_id = existente or ca.realizar_baixa(
-            id_parcela=e["parcela_id"], data_pagamento=data_pg, valor=Decimal(e["valor"]), metodo=metodo,
-            conta_id=ctx.conta_id, observacao=f"Eskolare {payment['code']} ({nome_metodo})",
-        )
-        e["baixa_id"] = ultima = baixa_id
-        _salvar_parcelas(ctx, payment["order_uid"], entradas)   # commit por baixa
-        ctx.stats["baixas"] += 1
-    if ultima and not ctx.dry_run:
-        with SessionLocal() as s:
-            s.execute(text("UPDATE public.eskolare_payments SET conta_azul_baixa_id = :b WHERE eskolare_uid = :u"),
-                      {"b": ultima, "u": uid})
-            s.commit()
-    logger.info("[sync_ca] baixas payment=%s parcelas=%d", payment["code"], len(pendentes))
-
-
-def _processar_payment(ctx: _Ctx, payment: dict) -> None:
-    anterior = payment.get("status_envio") or "PENDENTE_ENVIO"
-    _marcar(ctx, "payment", payment["eskolare_uid"], "ENVIANDO", delta_tentativas=1)
-    try:
-        _baixar_payment(ctx, payment)
-    except ContaAzulAuthError:
-        _marcar(ctx, "payment", payment["eskolare_uid"], anterior, delta_tentativas=-1)
-        raise
-    except Exception as exc:
-        logger.error("[sync_ca] baixa payment=%s falhou: %s", payment["code"], exc)
-        _marcar(ctx, "payment", payment["eskolare_uid"], "ERRO", str(exc)[:4000])
-        ctx.stats["erros"] += 1
-    else:
-        _marcar(ctx, "payment", payment["eskolare_uid"], "ENVIADO")
-
-
-def _payments_para_baixa(ctx: _Ctx, payments_do_passo1: list[dict], orders: dict[str, dict]) -> list[dict]:
-    """Real: query no banco. DRY_RUN: payments cujas entradas fake estão em memória."""
-    if not ctx.dry_run:
-        # Envio manual re-tenta mesmo quem esgotou as tentativas automáticas
-        maximo = MAX_TENTATIVAS if ctx.selecionados is None else 2**31 - 1
-        with SessionLocal() as s:
-            rows = [dict(r) for r in s.execute(SQL_PAYMENTS_PARA_BAIXA, {"max": maximo}).mappings()]
-        return [r for r in rows if ctx.selecionados is None or str(r["eskolare_uid"]) in ctx.selecionados]
-    feitos = {e["payment_uid"] for ents in ctx.memoria.values() for e in ents}
-    return [{**p, "order_number": orders[str(p["order_uid"])]["order_number"], "status_envio": "PENDENTE_ENVIO"}
-            for p in payments_do_passo1 if str(p["eskolare_uid"]) in feitos]
-
-
 # --- orquestração ----------------------------------------------------------------------------
-def _sync_eventos(payment_uids: list[str] | None = None) -> Iterator[dict]:
-    """starting → started/progress por fase → done. Exceções fatais sobem.
+def _sync_eventos(payment_uids: list[str] | None = None, order_uids: list[str] | None = None) -> Iterator[dict]:
+    """starting → started → progress → done. Exceções fatais sobem.
 
-    `payment_uids`: envio manual, só destes pagamentos. None = todos os elegíveis.
+    Envio manual: `payment_uids` e/ou `order_uids` (estas, só sem payment autorizado).
+    Ambos None = todos os elegíveis.
     """
     t0 = time.time()
     s = get_settings()
@@ -463,28 +465,24 @@ def _sync_eventos(payment_uids: list[str] | None = None) -> Iterator[dict]:
                 _exigir_mesmo_ambiente(s.env)
                 _get_valid_access_token()   # falha de auth aparece antes de mexer em qualquer item
                 _recuperar_enviando()
+                _conciliar_tardios(s.env)
             logger.info("[sync_ca] iniciando env=%s dry_run=%s data_corte=%s", s.env, ctx.dry_run, s.data_corte)
 
-            # Passo 1 — receitas
-            if payment_uids is None:
+            if payment_uids is None and order_uids is None:
                 orders = _carregar_orders(s.data_corte)
             else:
-                aptos, ctx.pulados = _classificar_selecionados(list(dict.fromkeys(payment_uids)), s.data_corte)
+                aptos, pulados = _classificar_selecionados(list(dict.fromkeys(payment_uids or [])), s.data_corte)
+                avulsas, outros = _classificar_selecionados(list(dict.fromkeys(order_uids or [])), s.data_corte,
+                                                            SQL_ORDERS_SELECIONADAS)
+                ctx.pulados = pulados + outros
                 ctx.selecionados = {str(p["eskolare_uid"]) for p in aptos}
-                orders = _carregar_orders_por_uid(list({str(p["order_uid"]) for p in aptos}))
+                ctx.orders_avulsas = {str(o["eskolare_uid"]) for o in avulsas}
+                orders = _carregar_orders_por_uid(list({str(p["order_uid"]) for p in aptos + avulsas}))
             por_order = _payments_por_order([str(o["eskolare_uid"]) for o in orders])
             plano = _planejar(ctx, orders, por_order)
-            yield from _fase(ctx, "receitas", plano, lambda item: _processar_order(ctx, *item))
+            yield from _processar_plano(ctx, plano)
 
-            # Passo 2 — baixas
-            todos = [p for _, ps, _ in plano for p in ps]
-            mapa_orders = {str(o["eskolare_uid"]): o for o in orders}
-            payments = _payments_para_baixa(ctx, todos, mapa_orders)
-            yield from _fase(ctx, "baixas", payments, lambda p: _processar_payment(ctx, p))
-
-            st = ctx.stats
-            final = {"total": len(plano) + len(payments), "inseridos": st["receitas"] + st["baixas"],
-                     **st, "pulados": ctx.pulados, "dry_run": ctx.dry_run, "duracao_s": round(time.time() - t0, 2)}
+            final = {"total": len(plano), "inseridos": ctx.stats["receitas"], **ctx.stats, "pulados": ctx.pulados, "dry_run": ctx.dry_run, "duracao_s": round(time.time() - t0, 2)}
             logger.info("[sync_ca] concluído %s", final)
             yield {"status": "done", **final}
         finally:
@@ -492,17 +490,16 @@ def _sync_eventos(payment_uids: list[str] | None = None) -> Iterator[dict]:
             lock_conn.commit()
 
 
-def _fase(ctx: _Ctx, nome: str, itens: list, processar) -> Iterator[dict]:
-    """Roda uma fase emitindo started + progress (a cada PROGRESSO_A_CADA itens e no fim)."""
-    total = len(itens)
-    yield {"status": "started", "fase": nome, "total_estimado": total, "dry_run": ctx.dry_run}
-    for i, item in enumerate(itens, 1):
-        processar(item)
+def _processar_plano(ctx: _Ctx, plano: list) -> Iterator[dict]:
+    """Envia cada order do plano emitindo started + progress."""
+    total = len(plano)
+    yield {"status": "started", "total_estimado": total, "dry_run": ctx.dry_run}
+    for i, item in enumerate(plano, 1):
+        _processar_order(ctx, *item)
         # Envio real: a cada item (são segundos por pedido, e é no yield que o cancelamento é percebido)
         if not ctx.dry_run or i % PROGRESSO_A_CADA == 0 or i == total:
-            yield {"status": "progress", "fase": nome, "page": i, "total_so_far": i, "total_estimado": total,
-                   "inseridos": ctx.stats["receitas"] + ctx.stats["baixas"], "erros": ctx.stats["erros"],
-                   "dry_run": ctx.dry_run}
+            yield {"status": "progress", "page": i, "total_so_far": i, "total_estimado": total,
+                   "inseridos": ctx.stats["receitas"], "erros": ctx.stats["erros"], "dry_run": ctx.dry_run}
 
 
 def mensagem_erro(exc: Exception) -> str:
@@ -523,10 +520,10 @@ def sync_conta_azul() -> dict:
     return final
 
 
-def sync_conta_azul_stream(payment_uids: list[str] | None = None) -> Iterator[str]:
-    """Eventos SSE para a UI. Com `payment_uids`, só os pagamentos escolhidos."""
+def sync_conta_azul_stream(payment_uids: list[str] | None = None, order_uids: list[str] | None = None) -> Iterator[str]:
+    """Eventos SSE para a UI. Com uids, só os itens escolhidos."""
     try:
-        for evento in _sync_eventos(payment_uids):
+        for evento in _sync_eventos(payment_uids, order_uids):
             yield _sse(evento)
     except GeneratorExit:
         logger.warning("[sync_ca] cliente desconectou; sync interrompido")
@@ -552,7 +549,7 @@ def _status_payment(s, uid: str) -> str:
 
 
 def ignorar_payment(uid: str) -> None:
-    """status_envio → IGNORADO. Só antes de existir receita no CA. Idempotente."""
+    """RN-09: status_envio → IGNORADO. Só antes de existir receita no CA. Idempotente."""
     with SessionLocal() as s:
         _exigir_sync_parado(s)
         if _status_payment(s, uid) == "IGNORADO":
@@ -571,7 +568,7 @@ def ignorar_payment(uid: str) -> None:
 
 
 def restaurar_payment(uid: str) -> None:
-    """Desfaz o ignorar. Reabre a order, que pode ter virado ENVIADO sem este payment."""
+    """RN-09: desfaz o ignorar. Reabre a order, que pode ter virado ENVIADO sem este payment."""
     with SessionLocal() as s:
         _exigir_sync_parado(s)
         if _status_payment(s, uid) != "IGNORADO":
@@ -585,6 +582,12 @@ def restaurar_payment(uid: str) -> None:
                        "WHERE eskolare_uid = CAST(:u AS uuid)"), {"u": uid})
         s.commit()
     logger.info("[sync_ca] payment=%s restaurado", uid)
+
+
+def listar_escolhas() -> list[dict]:
+    """RN-13: pedidos que esperam o usuário escolher quais pagamentos viram entrada."""
+    with SessionLocal() as s:
+        return [dict(r) for r in s.execute(SQL_ESCOLHAS, {"corte": get_settings().data_corte}).mappings()]
 
 
 # --- resumo para o Dashboard ---------------------------------------------------------------
@@ -604,14 +607,6 @@ def resumo_status() -> dict:
             WHERE o.status IN ('invoiced', 'delivered') AND o.date_created >= :c
               AND NOT COALESCE(ig.todos_ignorados, FALSE)
         """), {"c": s.data_corte}).mappings().one()
-        p = sess.execute(text("""
-            SELECT COUNT(*) FILTER (WHERE p.status_envio = 'PENDENTE_ENVIO') AS pendentes,
-                   COUNT(*) FILTER (WHERE p.status_envio = 'ERRO') AS erros,
-                   COUNT(*) FILTER (WHERE p.status_envio = 'VERIFICAR_MANUAL') AS verificar,
-                   COUNT(*) FILTER (WHERE p.status_envio = 'ENVIADO') AS enviados
-            FROM public.eskolare_payments p JOIN public.eskolare_orders o ON o.eskolare_uid = p.order_uid
-            WHERE p.status = 'authorized' AND o.status IN ('invoiced', 'delivered') AND o.date_created >= :c
-        """), {"c": s.data_corte}).mappings().one()
         sem_identidade = sess.execute(text("""
             SELECT COUNT(*) FROM public.eskolare_orders o
             WHERE o.status IN ('invoiced', 'delivered') AND o.date_created >= :c AND o.status_envio <> 'ENVIADO'
@@ -619,16 +614,16 @@ def resumo_status() -> dict:
                 SELECT 1 FROM public.eskolare_customers cu
                 JOIN public.identidade_membro m ON m.origem = 'eskolare' AND m.chave = cu.eskolare_uid::text
                 WHERE lower(trim(cu.email)) = lower(trim(o.customer_email)))
-              AND EXISTS (SELECT 1 FROM public.eskolare_payments p WHERE p.order_uid = o.eskolare_uid
-                          AND p.status = 'authorized' AND p.status_envio <> 'IGNORADO')
+              AND (NOT EXISTS (SELECT 1 FROM public.eskolare_payments p
+                               WHERE p.order_uid = o.eskolare_uid AND p.status = 'authorized')
+                   OR EXISTS (SELECT 1 FROM public.eskolare_payments p WHERE p.order_uid = o.eskolare_uid
+                              AND p.status = 'authorized' AND p.status_envio <> 'IGNORADO'))
         """), {"c": s.data_corte}).scalar()
+        escolhas = sess.execute(text(f"SELECT COUNT(*) FROM (SELECT 1 {_FROM_ESCOLHA}) x"), {"corte": s.data_corte}).scalar()
         cfg_ok = sess.execute(text(
             f"SELECT COUNT(*) FROM {tabela('conta_azul_config')} WHERE conta_financeira <> ''")).scalar() > 0
     return {
         "dry_run": s.dry_run, "data_corte": s.data_corte.isoformat(), "config_ok": cfg_ok,
-        "pendentes": {"receitas": o["pendentes"], "baixas": p["pendentes"]},
-        "enviados": {"receitas": o["enviados"], "baixas": p["enviados"]},
-        "erros": {"receitas": o["erros"], "baixas": p["erros"]},
-        "verificar_manual": o["verificar"] + p["verificar"],
-        "aguardando_identidade": sem_identidade,
+        "pendentes": o["pendentes"], "enviados": o["enviados"], "erros": o["erros"], "verificar_manual": o["verificar"],
+        "aguardando_identidade": sem_identidade, "aguardando_escolha": escolhas,
     }

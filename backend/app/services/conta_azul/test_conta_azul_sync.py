@@ -1,7 +1,8 @@
 """Testes do orquestrador (sync.py) — sem banco real e sem Conta Azul real.
 
 Cenário: order 100-01 com 2 payments (1x R$919 Pix + 6x R$600 cartão) e
-order 200-01 sem payment autorizado (receita à vista, sem baixa).
+order 200-01 sem payment autorizado (1 entrada com o total).
+Nenhum cenário dá baixa: as parcelas ficam em aberto no CA.
 """
 import copy
 import inspect
@@ -46,6 +47,14 @@ def _settings(dry_run):
     return SimpleNamespace(env="development", dry_run=dry_run, data_corte=date(2020, 1, 1))
 
 
+EXIGE_ESCOLHA = sync._exige_escolha
+
+
+@pytest.fixture
+def escolha_real(base):
+    base["exige_escolha"].side_effect = EXIGE_ESCOLHA
+
+
 @pytest.fixture
 def base():
     """Patches comuns aos dois modos."""
@@ -56,9 +65,10 @@ def base():
          patch.object(sync, "_payments_por_order", side_effect=lambda uids: copy.deepcopy(PAYMENTS)), \
          patch.object(sync, "obter_configuracao_atual", return_value={"conta_financeira": "conta", "categoria": "pad"}), \
          patch.object(sync.identidade, "carregar_para_envio", return_value={"ana@x.com": PESSOA}), \
+         patch.object(sync, "_exige_escolha", return_value=False) as exige, \
          patch.object(sync.categorias, "carregar_mapa_categorias",
                       return_value={"uid": {}, "titulo": {"Material": "cat"}}):
-        yield
+        yield {"exige_escolha": exige}
 
 
 @pytest.fixture
@@ -67,13 +77,10 @@ def real(base):
     db: dict[str, list] = {"o1": [], "o2": []}
     marcas: list[tuple] = []
 
-    def salvar(ctx, order_uid, entradas, descricao=None):
+    def salvar(ctx, order_uid, entradas, descricao, payment_uid):
         db[str(order_uid)] = copy.deepcopy(entradas)
-
-    def para_baixa(ctx, todos, orders):
-        pend = {e["payment_uid"] for ents in db.values() for e in ents if not e["baixa_id"]}
-        return [{**p, "order_number": orders[p["order_uid"]]["order_number"], "status_envio": "PENDENTE_ENVIO"}
-                for p in todos if p["eskolare_uid"] in pend]
+        if payment_uid:
+            marcas.append(("payment", payment_uid, "ENVIADO", 0))
 
     def criar(**kw):
         codigo = kw["descricao"].rsplit("ESK-", 1)[1].rstrip("]")
@@ -86,33 +93,29 @@ def real(base):
          patch.object(sync, "_marcar", side_effect=lambda ctx, ent, uid, st, msg=None, delta_tentativas=0:
                       marcas.append((ent, uid, st, delta_tentativas))), \
          patch.object(sync, "_salvar_parcelas", side_effect=salvar), \
-         patch.object(sync, "_ler_parcelas", side_effect=lambda ctx, uid: copy.deepcopy(db[str(uid)])), \
-         patch.object(sync, "_payments_para_baixa", side_effect=para_baixa), \
+         patch.object(sync, "_conciliar_tardios"), \
          patch.object(sync, "_exigir_mesmo_ambiente") as ambiente, \
          patch.object(sync.contatos, "resolver", return_value="cli"), \
-         patch.object(ca, "criar_evento_financeiro", side_effect=criar) as criar_mock, \
-         patch.object(ca, "buscar_baixa", return_value=None) as buscar, \
-         patch.object(ca, "realizar_baixa", side_effect=lambda **kw: f"b-{kw['id_parcela']}") as baixar:
-        yield {"db": db, "marcas": marcas, "criar": criar_mock, "buscar": buscar, "baixar": baixar,
+         patch.object(ca, "criar_evento_financeiro", side_effect=criar) as criar_mock:
+        yield {"db": db, "marcas": marcas, "criar": criar_mock,
                "recuperar": recuperar, "ambiente": ambiente}
 
 
-def test_fluxo_completo_receitas_por_payment_e_baixas(real):
+def test_fluxo_completo_cria_entradas_em_aberto(real):
     eventos = list(sync._sync_eventos())
-    assert [e["status"] for e in eventos] == ["starting", "started", "progress", "progress", "started", "progress", "progress", "done"]
-    assert [e.get("fase") for e in eventos if e["status"] == "started"] == ["receitas", "baixas"]
+    assert [e["status"] for e in eventos] == ["starting", "started", "progress", "progress", "done"]
     done = eventos[-1]
     assert done["receitas"] == 3            # ORD-1, ORD-2 e a order sem payment
-    assert done["baixas"] == 1 + 6
+    assert done["parcelas"] == 1 + 6 + 1
     assert done["erros"] == 0 and done["dry_run"] is False
 
     o1 = real["db"]["o1"]
-    assert len(o1) == 7 and all(e["baixa_id"] for e in o1)
+    assert len(o1) == 7
     assert [e["valor"] for e in o1 if e["payment_code"] == "ORD-2"] == ["100.00"] * 6
     assert {e["vencimento"] for e in o1 if e["payment_code"] == "ORD-2"} == {
         "2026-01-15", "2026-02-15", "2026-03-15", "2026-04-15", "2026-05-15", "2026-06-15"}
     o2 = real["db"]["o2"]
-    assert len(o2) == 1 and o2[0]["payment_uid"] is None and o2[0]["baixa_id"] is None
+    assert len(o2) == 1 and o2[0]["payment_uid"] is None
     assert ("order", "o1", "ENVIADO", 0) in real["marcas"]
     assert ("payment", "p2", "ENVIADO", 0) in real["marcas"]
     real["recuperar"].assert_called_once()
@@ -128,10 +131,12 @@ def test_falha_no_segundo_payment_preserva_o_primeiro(real):
 
     real["criar"].side_effect = falha_ord2
     done = list(sync._sync_eventos())[-1]
-    assert done["erros"] == 1 and done["aguardando"] == 2
+    assert done["erros"] == 1
     assert [e["payment_code"] for e in real["db"]["o1"]] == ["ORD-1"]   # 1º payment salvo
     assert ("order", "o1", "ERRO", 0) in real["marcas"]
-    assert done["baixas"] == 1                                          # só a parcela do ORD-1
+    assert ("payment", "p1", "ENVIADO", 0) in real["marcas"]             # a tela mostra cada um no seu estado
+    assert ("payment", "p2", "ERRO", 0) in real["marcas"]
+    assert ("payment", "p1", "ERRO", 0) not in real["marcas"]
 
 
 def test_retry_cria_so_os_payments_que_faltam(real):
@@ -143,18 +148,6 @@ def test_retry_cria_so_os_payments_que_faltam(real):
         list(sync._sync_eventos())
     codigos = [c.kwargs["descricao"].rsplit("ESK-", 1)[1] for c in real["criar"].call_args_list]
     assert codigos == ["ORD-2]", "200-01]"]
-
-
-def test_baixa_existente_no_ca_nao_e_duplicada(real):
-    real["buscar"].side_effect = lambda pid: "b-ja-existe" if pid == "ORD-1-p1" else None
-    pags = copy.deepcopy(PAYMENTS)
-    for p in pags["o1"]:
-        p["tentativas_envio"] = 1                       # já houve tentativa: consulta antes
-    with patch.object(sync, "_payments_por_order", return_value=pags):
-        list(sync._sync_eventos())
-    baixadas = [c.kwargs["id_parcela"] for c in real["baixar"].call_args_list]
-    assert "ORD-1-p1" not in baixadas and len(baixadas) == 6
-    assert next(e for e in real["db"]["o1"] if e["parcela_id"] == "ORD-1-p1")["baixa_id"] == "b-ja-existe"
 
 
 def test_auth_error_aborta_sem_marcar_erro(real):
@@ -189,7 +182,7 @@ def test_dry_run_nao_chama_api_nem_grava(base):
             done = sync.sync_conta_azul()
     finally:
         ca._HTTP = antigo
-    assert done["dry_run"] is True and done["receitas"] == 3 and done["baixas"] == 7 and done["erros"] == 0
+    assert done["dry_run"] is True and done["receitas"] == 3 and done["erros"] == 0
     sessao_sync.assert_not_called()           # nenhum UPDATE em eskolare_*
     token.assert_not_called()
     recuperar.assert_not_called()
@@ -257,7 +250,6 @@ def test_primeira_tentativa_nao_consulta(real):
     with patch.object(ca, "recuperar_receita") as recuperar:
         list(sync._sync_eventos())
     recuperar.assert_not_called()
-    real["buscar"].assert_not_called()
 
 
 # --- trava de ambiente ------------------------------------------------------------------------------
@@ -292,21 +284,25 @@ def _linha(uid="p1", **kw):
             "order_uid": "o1", "order_status": "invoiced", "order_envio": "PENDENTE_ENVIO", "no_corte": True, **kw}
 
 
-def _bulk(uids, payments=PAYMENTS, orders=None, pulados=()):
+def _bulk(uids, payments=PAYMENTS, orders=None, pulados=(), avulsas=()):
     """Roda o envio manual com a classificação já resolvida."""
-    with patch.object(sync, "_classificar_selecionados", return_value=([_linha(u) for u in uids], list(pulados))), \
+    def classificar(lista, corte, sql=sync.SQL_SELECIONADOS):
+        if sql is sync.SQL_SELECIONADOS:
+            return [_linha(u) for u in lista], list(pulados)
+        return [_linha(u, order_uid=u) for u in lista], []
+    with patch.object(sync, "_classificar_selecionados", side_effect=classificar), \
          patch.object(sync, "_carregar_orders_por_uid", return_value=copy.deepcopy(orders or ORDERS[:1])), \
          patch.object(sync, "_carregar_orders", side_effect=AssertionError("bulk não carrega tudo")), \
          patch.object(sync, "_payments_por_order", return_value=copy.deepcopy(payments)):
-        return list(sync._sync_eventos(uids))[-1]
+        return list(sync._sync_eventos(uids, list(avulsas)))[-1]
 
 
 def test_bulk_envia_so_o_selecionado_e_mantem_a_order_aberta(real):
     done = _bulk(["p1"], pulados=[{"code": "X", "motivo": "ignorado"}])
-    assert done["receitas"] == 1 and done["baixas"] == 1
+    assert done["receitas"] == 1 and done["parcelas"] == 1
     assert done["pulados"] == [{"code": "X", "motivo": "ignorado"}]
     assert {e["payment_uid"] for e in real["db"]["o1"]} == {"p1"}
-    assert real["marcas"][1] == ("order", "o1", "PENDENTE_ENVIO", -1)     # p2 continua disponível
+    assert real["marcas"][-1] == ("order", "o1", "PENDENTE_ENVIO", -1)     # p2 continua disponível
     assert ("order", "o1", "ENVIADO", 0) not in real["marcas"]
     assert ("payment", "p1", "ENVIADO", 0) in real["marcas"]
 
@@ -325,7 +321,7 @@ def test_bulk_com_o_outro_payment_ignorado_fecha_a_order(real):
 
 def test_bulk_nao_recria_receita_existente(real):
     orders = copy.deepcopy(ORDERS[:1])
-    orders[0]["conta_azul_parcelas"] = [{"payment_uid": "p1", "baixa_id": None}]
+    orders[0]["conta_azul_parcelas"] = [{"payment_uid": "p1"}]
     assert _bulk(["p1"], orders=orders)["receitas"] == 0
     real["criar"].assert_not_called()
     assert not any(m[0] == "order" for m in real["marcas"])
@@ -337,7 +333,7 @@ def test_bulk_dry_run_nao_grava(base):
          patch.object(ca, "_request", side_effect=AssertionError("HTTP no DRY_RUN")), \
          patch.object(sync, "SessionLocal") as sessao:
         done = _bulk(["p2"])
-    assert done["dry_run"] and done["receitas"] == 1 and done["baixas"] == 6
+    assert done["dry_run"] and done["receitas"] == 1 and done["parcelas"] == 6
     sessao.assert_not_called()
 
 
@@ -430,6 +426,84 @@ def test_restaurar_reabre_a_order():
         _sessao_acao(sl, status="PENDENTE_ENVIO")
         with pytest.raises(sync.AcaoInvalidaError):
             sync.restaurar_payment("u")
+
+
+# --- vários pagamentos: o usuário escolhe (RN-13) --------------------------------------------------------
+# A fixture desliga a espera para testar o envio de 2 payments; aqui vale a função real.
+def test_envio_geral_espera_a_escolha(real, escolha_real):
+    done = list(sync._sync_eventos())[-1]
+    assert done["aguardando_escolha"] == 1 and done["receitas"] == 1          # só a 200-01
+    assert real["db"]["o1"] == [] and not any(m[1] in ("o1", "p1", "p2") for m in real["marcas"])
+
+
+@pytest.mark.parametrize("escolhidos", [["p1"], ["p2"], ["p1", "p2"]])
+def test_usuario_cria_um_ou_os_dois(real, escolha_real, escolhidos):
+    assert _bulk(escolhidos)["receitas"] == len(escolhidos)
+    assert {e["payment_uid"] for e in real["db"]["o1"]} == set(escolhidos)
+
+
+def test_pagamento_novo_em_pedido_ja_enviado(real, escolha_real):
+    orders = copy.deepcopy(ORDERS[:1])
+    orders[0] |= {"status_envio": "ENVIADO", "conta_azul_parcelas": [{"payment_uid": "p1"}]}
+    assert _bulk(["p2"], orders=orders)["receitas"] == 1
+    assert [c.kwargs["referencia"] for c in real["criar"].call_args_list] == ["ESK-ORD-2"]
+
+
+def test_nao_criar_um_libera_o_outro(real, escolha_real):
+    pags = copy.deepcopy(PAYMENTS)
+    pags["o1"][1]["status_envio"] = "IGNORADO"
+    with patch.object(sync, "_payments_por_order", return_value=pags):
+        done = list(sync._sync_eventos())[-1]
+    assert done["aguardando_escolha"] == 0 and {e["payment_uid"] for e in real["db"]["o1"]} == {"p1"}
+
+
+# --- só entradas, nunca baixa ------------------------------------------------------------------------
+def test_codigo_do_envio_nao_tem_como_dar_baixa():
+    """A taxa da plataforma muda o valor recebido: a baixa é feita à mão no Conta Azul."""
+    pasta = Path(inspect.getfile(sync)).parent
+    for arquivo in pasta.glob("*.py"):
+        if not arquivo.name.startswith("test_"):
+            codigo = arquivo.read_text(encoding="utf-8")
+            assert "/baixa" not in codigo and "realizar_baixa" not in codigo, arquivo.name
+
+
+def test_payment_tardio_nao_duplica_a_entrada_do_pedido(real):
+    """Order enviada pelo total (payment_uid nulo): o payment autorizado depois já está coberto."""
+    orders = copy.deepcopy(ORDERS[:1])
+    orders[0]["conta_azul_parcelas"] = [{"payment_uid": None, "payment_code": "100-01"}]
+    assert _bulk(["p1"], orders=orders)["receitas"] == 0
+    with patch.object(sync, "_carregar_orders", return_value=orders):
+        list(sync._sync_eventos())
+    real["criar"].assert_not_called()
+
+
+def test_payment_estornado_depois_do_envio_nao_gera_entrada_com_o_total(real):
+    orders = copy.deepcopy(ORDERS[:1])
+    orders[0]["conta_azul_parcelas"] = [{"payment_uid": "p1"}]
+    with patch.object(sync, "_carregar_orders", return_value=orders), patch.object(sync, "_payments_por_order", return_value={}):
+        list(sync._sync_eventos())
+    real["criar"].assert_not_called()
+
+
+def test_pedido_sem_payment_pode_ser_enviado_pela_tela(real):
+    done = _bulk([], orders=ORDERS[1:], avulsas=["o2"])
+    assert done["receitas"] == 1 and real["criar"].call_args.kwargs["valor"] == Decimal("50.00")
+    assert ("order", "o2", "ENVIADO", 0) in real["marcas"] and not any(m[0] == "payment" for m in real["marcas"])
+
+
+def test_pedido_com_payment_nao_entra_como_avulso():
+    assert "pagamento autorizado" in sync._motivo_pulado(_linha(tem_payment=True))
+    assert sync._motivo_pulado(_linha(tem_payment=False)) is None
+
+
+def test_entrada_e_status_do_payment_na_mesma_transacao():
+    ctx = sync._Ctx(dry_run=False, ambiente="development", conta_id="c", categoria_padrao=None)
+    with patch.object(sync, "SessionLocal") as sl:
+        sync._salvar_parcelas(ctx, "o1", [{"evento_id": "e", "parcela_id": "p"}], "d", "p1")
+    sessao = sl.return_value.__enter__.return_value
+    assert sl.call_count == 1 and sessao.commit.call_count == 1
+    sqls = [str(c.args[0]) for c in sessao.execute.call_args_list]
+    assert "eskolare_orders" in sqls[0] and "eskolare_payments" in sqls[1] and "'ENVIADO'" in sqls[1]
 
 
 def test_fluxo_nao_toca_tabelas_do_sophia():

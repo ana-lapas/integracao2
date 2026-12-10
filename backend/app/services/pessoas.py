@@ -1,6 +1,6 @@
 """Comparação de pessoas (funções puras, sem I/O).
 
-Só SUGERE: quem decide se dois registros são a mesma pessoa é sempre o usuário.
+RN-07: só SUGERE. Quem decide se dois registros são a mesma pessoa é sempre o usuário.
 """
 from difflib import SequenceMatcher
 

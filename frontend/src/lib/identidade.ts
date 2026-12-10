@@ -1,5 +1,7 @@
 import type { IdentidadeIn, MotivoSemelhanca, NomePadrao, Pessoa, RegistroPessoa, SituacaoIdentidade } from '../types';
 
+// RN-07 (backend/app/services/conta_azul/__init__.py): o sistema sugere, o usuário decide
+
 export const MOTIVOS: Record<MotivoSemelhanca, string> = {
   cpf_igual: 'CPF igual', nome_igual: 'Nome igual', nome_parecido: 'Nome parecido',
   email_igual: 'E-mail igual', email_parecido: 'E-mail parecido', mesma_identidade: 'Mesma identidade',
@@ -24,5 +26,5 @@ export const itemDoLote = (p: Pessoa): IdentidadeIn => ({
   id: null, membros: membros(p.registros.filter(r => r.marcado)), nome: p.nome ?? '', cpf: p.cpf, cpf_confirmado: false, contato: p.contato,
 });
 
-/** CPF diferente exige escolha: só pela revisão individual. */
+/** RN-07: CPF diferente exige escolha, só pela revisão individual. */
 export const podeIrNoLote = (p: Pessoa) => !!p.nome && !['confirmada', 'cpf_diferente'].includes(p.situacao);

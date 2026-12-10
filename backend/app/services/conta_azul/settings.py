@@ -19,8 +19,8 @@ class ContaAzulSettings(BaseSettings):
     client_id: str = ""
     client_secret: SecretStr = SecretStr("")              # nunca aparece em repr/log
     redirect_uri: str = ""                                 # byte-a-byte igual ao painel do CA
-    dry_run: bool = True                                   # seguro por padrão: sem env → simula
-    data_corte: date = date(2020, 1, 1)                    # orders com date_created >= corte
+    dry_run: bool = True                                   # seguro por padrão: sem env → simula, não envia
+    data_corte: date = date(2020, 1, 1)                    # RN-01: orders com date_created >= corte
     auth_url: str = "https://login.contaazul.com/#/oauth/authorize"
     token_url: str = "https://api-v2.contaazul.com/oauth/token"
     api_base_url: str = "https://api-v2.contaazul.com"
@@ -38,7 +38,7 @@ def get_settings() -> ContaAzulSettings:
     return ContaAzulSettings()
 
 
-# Tabelas cujos UUIDs pertencem a UMA conta do CA: cada ambiente tem a sua cópia
+# RN-11: tabelas cujos UUIDs pertencem a UMA conta do CA: cada ambiente tem a sua cópia
 _TABELAS_POR_AMBIENTE = frozenset({
     "conta_azul_config", "conta_azul_contato", "mapeamento_categorias", "eskolare_products",
     "identidade_contato_ca",

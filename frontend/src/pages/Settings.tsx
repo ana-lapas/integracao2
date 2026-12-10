@@ -86,7 +86,7 @@ export function SettingsPage() {
           {dados.data?.aviso && <p className={ui.aviso}>Contas financeiras indisponíveis: {dados.data.aviso}</p>}
           {dados.data && (
             <form onSubmit={(e) => { e.preventDefault(); salvar.mutate(); }}>
-              <CampoSelect label="Conta Financeira Padrão" ajuda="Conta que recebe as receitas e as baixas."
+              <CampoSelect label="Conta Financeira Padrão" ajuda="Conta em que as receitas são lançadas."
                 valor={conta} opcoes={dados.data.contas} onChange={setConta} />
               <CampoSelect label="Categoria Padrão (Fallback)" ajuda="Usada quando o item mais caro do pedido não tem categoria mapeada."
                 valor={categoria} opcoes={dados.data.categorias} onChange={setCategoria} />

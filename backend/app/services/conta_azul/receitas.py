@@ -1,4 +1,4 @@
-"""Chamadas ao Conta Azul (contato, receita com N parcelas, baixa) + regras de montagem.
+"""Chamadas ao Conta Azul (receita com N parcelas) + regras de montagem.
 
 Migrado de `conta_azul_receitas_v1.py`, sem Streamlit, pandas nem o fluxo do Sophia.
 Funções puras (montar_*, escolher_categoria, metodo_pagamento_ca) não fazem I/O
@@ -53,7 +53,7 @@ class ContaAzulApiError(Exception):
 
 
 class ResultadoIncertoError(Exception):
-    """O POST pode ou não ter sido gravado no CA. Nunca repetir sem consultar antes."""
+    """RN-10: o POST pode ou não ter sido gravado no CA. Nunca repetir sem consultar antes."""
 
 
 class RespostaIncompletaError(Exception):
@@ -137,7 +137,7 @@ def _request(method: str, path: str, *, servico: str, json_body: Any = None,
 
     - 401 → invalida o cache do token e tenta 1× de novo (pode ter sido rotacionado).
     - 429 ou conexão que nem abriu → repete sempre: o CA não processou nada.
-    - 5xx/timeout → repete GET/PATCH. POST NÃO: pode ter criado o registro, e repetir
+    - 5xx/timeout → repete GET/PATCH. POST NÃO (RN-10): pode ter criado o registro, e repetir
       duplicaria → ResultadoIncertoError (quem chama consulta antes de tentar de novo).
     Falha final → conta_azul_log + exceção.
     """
@@ -208,7 +208,7 @@ def _titulo(linha: dict) -> str:
 
 def escolher_categoria(groups: list | None, padrao: str | None,
                        mapear: Callable[..., tuple[str | None, bool]]) -> tuple[str | None, bool]:
-    """Regra do item mais caro: categoria do maior `line_total`. Sem linhas → (padrao, False).
+    """RN-06, regra do item mais caro: o valor inteiro vai para a categoria do maior `line_total`. Sem linhas → (padrao, False).
 
     `mapear(titulo, uid, padrao)` → (categoria, mapeado); no sync é
     `categorias.obter_uuid_produto_eskolare`.
@@ -255,7 +255,7 @@ def data_local(dt: datetime | date | None) -> date | None:
 
 
 def _somar_meses(d: date, meses: int) -> date:
-    """d + N meses; dia limitado ao fim do mês (31/01 + 1 → 28/02 ou 29/02)."""
+    """RN-05: d + N meses; dia limitado ao fim do mês (31/01 + 1 → 28/02 ou 29/02)."""
     total = d.month - 1 + meses
     ano, mes = d.year + total // 12, total % 12 + 1
     return date(ano, mes, min(d.day, calendar.monthrange(ano, mes)[1]))
@@ -263,7 +263,7 @@ def _somar_meses(d: date, meses: int) -> date:
 
 def montar_parcelas(valor: Decimal, installments: int | None, installment_amount: Decimal | None,
                     data_base: date) -> list[dict]:
-    """N parcelas cuja soma é exatamente `valor`.
+    """RN-05: N parcelas cuja soma é exatamente `valor` (bruto, sem descontar a taxa da plataforma).
 
     Parcelas 1..N−1 = installment_amount; a última absorve a diferença de centavos.
     Sem installment_amount → divide igualmente. Vencimento i = data_base + (i−1) meses.
@@ -311,7 +311,7 @@ def criar_evento_financeiro(*, data_competencia: date, valor: Decimal, descricao
 
     `parcelas` vem de `montar_parcelas`. A descrição de cada parcela é
     "Parcela {i}/{N} - {desc_parcela}". `referencia` volta em `evento.codigo_referencia`
-    e é a prova usada por `recuperar_receita`. Não faz baixa.
+    e é a prova usada por `recuperar_receita`. RN-02: as parcelas nascem em aberto e este módulo não dá baixa.
     """
     if not conta_id:
         raise ValueError("Configure a conta financeira padrão (conta_azul_config) antes de enviar receitas.")
@@ -377,7 +377,7 @@ def listar_parcelas_evento(evento_id: str) -> list[dict]:
 
 
 def recuperar_receita(referencia: str, order_number: str, parcelas: list[dict]) -> tuple[str, list[str]] | None:
-    """Procura uma receita já criada por uma tentativa anterior. (evento_id, [parcela_ids]) ou None.
+    """RN-10: procura uma receita já criada por uma tentativa anterior. (evento_id, [parcela_ids]) ou None.
 
     O CA IGNORA em silêncio o filtro `referencia_externa` (verificado em 2026-12-10). Por isso
     busca pelo nº do pedido (está na descrição de cada parcela) no 1º vencimento e confere
@@ -402,51 +402,6 @@ def recuperar_receita(referencia: str, order_number: str, parcelas: list[dict]) 
     return None
 
 
-# --- baixa ----------------------------------------------------------------------------------------
-def buscar_baixa(id_parcela: str) -> str | None:
-    """Id de uma baixa já existente para a parcela (idempotência) ou None."""
-    if dry_run():
-        return None
-    try:
-        resp = _request("GET", f"{EVENTOS}/parcelas/{id_parcela}/baixa", servico="buscar_baixa")
-    except ContaAzulApiError as exc:
-        if exc.status_code == 404:
-            return None
-        raise
-    existentes = _itens(resp.json())
-    return next((b.get("id") for b in existentes if b.get("id")), None)
-
-
-def realizar_baixa(*, id_parcela: str, data_pagamento: date, valor: Decimal, metodo: str | None,
-                   conta_id: str, observacao: str) -> str:
-    """POST .../parcelas/{id}/baixa para 1 parcela. Retorna o id da baixa."""
-    if not conta_id:
-        raise ValueError("Configure a conta financeira padrão (conta_azul_config) antes de realizar baixas.")
-    payload = {
-        "data_pagamento": data_pagamento.isoformat(),
-        "composicao_valor": {"valor_bruto": _money(valor), "multa": 0, "juros": 0, "desconto": 0, "taxa": 0},
-        "conta_financeira": conta_id,
-        "observacao": observacao,
-    }
-    if metodo:
-        payload["metodo_pagamento"] = metodo
-
-    if dry_run():
-        logger.info("[DRY_RUN] POST %s/parcelas/%s/baixa %s", EVENTOS, id_parcela, json.dumps(payload, ensure_ascii=False))
-        return _fake_id()
-
-    resp = _request("POST", f"{EVENTOS}/parcelas/{id_parcela}/baixa", servico="realizar_baixa", json_body=payload)
-    try:
-        baixa_id = resp.json().get("id")
-    except (ValueError, AttributeError):
-        baixa_id = None
-    if not baixa_id:
-        baixa_id = buscar_baixa(id_parcela)
-    if not baixa_id:
-        raise ResultadoIncertoError(f"Conta Azul não confirmou a baixa da parcela {id_parcela}.")
-    return baixa_id
-
-
 # --- mensagens ------------------------------------------------------------------------------------
 _MENSAGENS = [
     ("403", "A conta do Conta Azul não está ativa. Contate o suporte do Conta Azul."),
@@ -457,7 +412,7 @@ _MENSAGENS = [
     ("rateio", "Categoria inválida no Conta Azul."),
     ("conta_financeira", "Conta financeira inválida ou não configurada."),
     ("composicao_valor", "Composição de valores inválida."),
-    ("parcela", "Parcela não encontrada ou já baixada no Conta Azul."),
+    ("parcela", "Parcela não encontrada no Conta Azul."),
     ("ConnectError", "Não foi possível conectar ao Conta Azul."),
 ]
 

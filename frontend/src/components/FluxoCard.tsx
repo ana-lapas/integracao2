@@ -1,10 +1,12 @@
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Check, CircleCheck, CircleX, CreditCard, Database, Fingerprint, GraduationCap, Landmark, ReceiptText, Tags, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { BotaoBaixar, BotaoEnviar } from './BotoesSync';
-import { Progresso } from './ui';
+import { EscolherPagamentos } from './EscolherPagamentos';
+import { Botao, Progresso } from './ui';
 import { CONTA_AZUL_STATUS_KEY, SYNC_CONTA_AZUL_ENDPOINT, useContaAzulStatus, useDestinoEnvio } from '../hooks/useContaAzulStatus';
 import { useBaixarTudo } from '../hooks/useSyncEskolare';
 import { useSyncStreamMutation } from '../hooks/useSyncStreamMutation';
@@ -65,19 +67,21 @@ function Enviar() {
   const status = useContaAzulStatus();
   const { mutation, progress } = useSyncStreamMutation(SYNC_CONTA_AZUL_ENDPOINT, ENVIO_INVALIDA);
   const destino = useDestinoEnvio();
+  const [escolhendo, setEscolhendo] = useState(false);
   const s = status.data;
   if (status.isError) return <p className={ui.erro}>Não foi possível ler o status: {mensagemErro(status.error)}</p>;
   if (!s) return <p className={ui.texto}>Carregando…</p>;
 
   const pronto = s.config_ok && (s.conectado || s.dry_run);
   const iniciar = () => {
-    const receitas = plural(s.pendentes.receitas, 'receita pendente', 'receitas pendentes');
-    const erros = s.erros.receitas ? ` e ${s.erros.receitas} com erro` : '';
-    const fora = s.aguardando_identidade ? `; ${s.aguardando_identidade} sem identidade confirmada ficam de fora` : '';
-    const alvo = `TODOS os pedidos (${receitas}${erros}${fora})`;
-    if (!window.confirm(s.dry_run ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?\n\nPode levar dezenas de minutos. Fechar a página pausa o envio; clicar de novo continua de onde parou.`)) return;
+    const pendentes = plural(s.pendentes, 'pendente', 'pendentes');
+    const erros = s.erros ? ` e ${s.erros} com erro` : '';
+    const fora = (s.aguardando_identidade ? `; ${s.aguardando_identidade} sem identidade confirmada ficam de fora` : '')
+      + (s.aguardando_escolha ? `; ${s.aguardando_escolha} esperando a escolha do pagamento ficam de fora` : '');
+    const alvo = `TODOS os pedidos (${pendentes}${erros}${fora})`;
+    if (!window.confirm(s.dry_run ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?\n\nAs entradas são criadas em aberto. A baixa é feita por você no Conta Azul.\nPode levar vários minutos. Fechar a página pausa o envio; clicar de novo continua de onde parou.`)) return;
     mutation.mutate(undefined, {
-      onSuccess: (d) => avisarEnvio(d, `${plural(d.receitas ?? 0, 'receita', 'receitas')} e ${plural(d.baixas ?? 0, 'baixa', 'baixas')}`, true),
+      onSuccess: (d) => avisarEnvio(d, plural(d.receitas ?? 0, 'entrada', 'entradas'), d.receitas !== 1, true),
       onError: (e) => toast.error(`Falha no envio: ${e.message}`),
     });
   };
@@ -91,29 +95,36 @@ function Enviar() {
           : <><CircleX size={16} className="text-red-500" aria-hidden />Desconectado. <Link to="/settings" className={ui.link}>Conectar</Link></>}
       </div>
       {!s.config_ok && <p className={ui.aviso}>Falta a conta financeira padrão. <Link to="/settings" className={ui.link}>Configurar</Link></p>}
-      <table className="mb-3 w-full border-collapse text-sm">
-        <thead><tr className="text-left text-xs text-slate-500"><th className="font-medium" /><th className="font-medium">Pendentes</th><th className="font-medium">Enviadas</th><th className="font-medium">Com erro</th></tr></thead>
-        <tbody>
-          {(['receitas', 'baixas'] as const).map(k => (
-            <tr key={k}><td className="py-0.5 capitalize">{k}</td><td>{s.pendentes[k]}</td><td>{s.enviados[k]}</td><td className={s.erros[k] ? 'font-semibold text-red-700' : ''}>{s.erros[k]}</td></tr>
-          ))}
-        </tbody>
-      </table>
+      <dl className="mt-0 mb-3 grid grid-cols-3 gap-2 text-sm">
+        {([['Pendentes', s.pendentes], ['Enviados', s.enviados], ['Com erro', s.erros]] as const).map(([rotulo, n]) => (
+          <div key={rotulo} className="rounded-xl bg-white px-3 py-2 shadow-sm">
+            <dt className="text-xs text-slate-500">{rotulo}</dt>
+            <dd className={`m-0 text-lg font-semibold ${rotulo === 'Com erro' && n ? 'text-red-700' : ''}`}>{n}</dd>
+          </div>
+        ))}
+      </dl>
       {s.aguardando_identidade > 0 && (
         <p className={ui.aviso}>
           {plural(s.aguardando_identidade, 'pedido aguarda', 'pedidos aguardam')} a <Link to="/identities" className={ui.link}>confirmação da identidade</Link> e não {s.aguardando_identidade === 1 ? 'será enviado' : 'serão enviados'}.
         </p>
       )}
+      {s.aguardando_escolha > 0 && (
+        <div className={`${ui.aviso} flex flex-wrap items-center justify-between gap-2`}>
+          <span>{plural(s.aguardando_escolha, 'pedido tem', 'pedidos têm')} mais de um pagamento. Escolha quais criar.</span>
+          <Botao className="h-8! px-3! text-xs!" onClick={() => setEscolhendo(true)}>Escolher pagamentos</Botao>
+        </div>
+      )}
+      {escolhendo && <EscolherPagamentos onClose={() => setEscolhendo(false)} />}
       {s.verificar_manual > 0 && <p className={ui.aviso}>{s.verificar_manual} para verificar manualmente no Conta Azul.</p>}
       <p className="mt-0 mb-4 text-xs text-slate-500">
-        Envia todos os pendentes de pedidos desde {new Date(s.data_corte + 'T00:00:00').toLocaleDateString('pt-BR')}. Para escolher, use{' '}
+        Cria as entradas <strong>em aberto</strong>, uma por parcela. A baixa é feita por você no Conta Azul. Vale para pedidos desde {new Date(s.data_corte + 'T00:00:00').toLocaleDateString('pt-BR')}. Para escolher, use{' '}
         <Link to="/payments" className={ui.link}>Pagamentos</Link>.
       </p>
       <div className="mt-auto flex flex-col items-start gap-3">
         {mutation.isPending && <Progresso progress={progress} rotulo={s.dry_run ? 'Simulando' : 'Enviando'} />}
         {d && !mutation.isPending && (
           <span role="status" className="text-sm text-slate-600">
-            {d.dry_run && 'Simulação: '}{d.receitas ?? 0} receitas, {d.baixas ?? 0} baixas, {d.erros} erros, {d.sem_mapeamento ?? 0} sem categoria mapeada
+            {d.dry_run && 'Simulação: '}{plural(d.receitas ?? 0, 'entrada criada', 'entradas criadas')} em aberto, {plural(d.erros, 'erro', 'erros')}, {d.sem_mapeamento ?? 0} sem categoria mapeada
             {!!d.aguardando_identidade && `, ${d.aguardando_identidade} aguardando identidade`}.
           </span>
         )}
@@ -123,7 +134,7 @@ function Enviar() {
   );
 }
 
-/** Guia do trabalho em 3 passos: Eskolare → banco → Conta Azul. */
+/** Guia do trabalho em 3 passos: Eskolare → banco → Conta Azul. O passo 3 só cria entradas em aberto (RN-02). */
 export function FluxoCard() {
   return (
     <section className={ui.card}>

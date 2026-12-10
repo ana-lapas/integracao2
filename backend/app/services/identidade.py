@@ -1,4 +1,4 @@
-"""Identidade única: registros da Eskolare e do Sophia que são a mesma pessoa.
+"""Identidade única (RN-07, ver services/conta_azul/__init__.py): registros da Eskolare e do Sophia que são a mesma pessoa.
 
 O sistema só sugere; a união é sempre decisão do usuário (tela Identidades). O sync do
 Conta Azul só envia pedidos de clientes com identidade confirmada.
@@ -100,7 +100,7 @@ def _sugestoes(base: list[Chave], regs: dict[Chave, dict]) -> dict[Chave, tuple[
 
 
 def escolher_nome(chaves: list[Chave], regs: dict[Chave, dict], padrao: str) -> str | None:
-    """Nome na forma padrão; sem registro nessa origem, o da outra. O mais completo ganha."""
+    """RN-07: nome na forma padrão; sem registro nessa origem, o da outra. O mais completo ganha."""
     for origem in dict.fromkeys((padrao, "sophia", "eskolare")):
         nomes = [n for k in chaves if k[0] == origem for n in regs[k]["nomes"]]
         if nomes:
@@ -109,7 +109,7 @@ def escolher_nome(chaves: list[Chave], regs: dict[Chave, dict], padrao: str) -> 
 
 
 def montar_proposta(base: Chave, regs: dict, identidades: dict, padrao: str) -> dict:
-    """O que a tela mostra para uma pessoa: registros já marcados + sugestões para o usuário decidir.
+    """RN-07: o que a tela mostra para uma pessoa, registros já marcados + sugestões para o usuário decidir.
 
     Pré-marcados: os da identidade confirmada ou, se pendente, os de CPF idêntico.
     """
@@ -232,7 +232,7 @@ def candidatos_ca(membros: list[Chave]) -> list[dict]:
 
 # --- decisão do usuário ------------------------------------------------------------------------------
 def _validar(item: dict, regs: dict, identidades: dict) -> tuple[dict, list[str]]:
-    """(dados da pessoa, ids das identidades que ela substitui). Mensagens vão para a tela."""
+    """RN-07, garantida no servidor: (dados da pessoa, ids das identidades que ela substitui). Mensagens vão para a tela."""
     membros = list(dict.fromkeys(item["membros"]))
     if not any(o == "eskolare" for o, _ in membros):
         raise ValueError("Escolha ao menos um registro da Eskolare.")
@@ -243,7 +243,7 @@ def _validar(item: dict, regs: dict, identidades: dict) -> tuple[dict, list[str]
     if pessoa["cpfs"] and cpf not in pessoa["cpfs"]:
         raise ValueError(f"{nome}: os registros têm CPFs diferentes. Escolha qual usar." if len(pessoa["cpfs"]) > 1
                          else f"{nome}: o CPF não pertence aos registros selecionados.")
-    if len(pessoa["cpfs"]) > 1 and not item["cpf_confirmado"]:
+    if len(pessoa["cpfs"]) > 1 and not item["cpf_confirmado"]:      # RN-07: CPFs diferentes exigem escolha
         raise ValueError(f"{nome}: os registros têm CPFs diferentes. Confirme qual usar.")
     if not pessoa["cpfs"] and cpf:
         raise ValueError(f"{nome}: o CPF não pertence aos registros selecionados.")
@@ -322,7 +322,7 @@ def desfazer(identidade_id: str) -> None:
 
 # --- para o sync -------------------------------------------------------------------------------------
 def carregar_para_envio() -> dict[str, dict]:
-    """{e-mail do pedido: pessoa} só das identidades confirmadas (formato de contatos.resolver)."""
+    """RN-07: {e-mail do pedido: pessoa} só das identidades confirmadas (formato de contatos.resolver)."""
     with SessionLocal() as s:
         identidades = _carregar_identidades(s)
         regs = carregar_registros(s) if identidades else {}

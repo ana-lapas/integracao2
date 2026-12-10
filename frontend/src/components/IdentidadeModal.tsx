@@ -153,7 +153,7 @@ function Formulario({ p, onClose }: { p: PessoaAberta; onClose: () => void }) {
   const nome = nomes.some(n => n.nome === nomeEscolhido) ? nomeEscolhido
     : [...(doPadrao.length ? doPadrao : nomes)].sort((a, b) => b.nome.length - a.nome.length)[0]?.nome ?? null;
   const cpfs = unicos(sel.flatMap(r => r.cpfs));
-  const conflito = cpfs.length > 1;
+  const conflito = cpfs.length > 1;   // RN-07: obriga a escolher o CPF
   const cpf = !conflito ? cpfs[0] ?? null : cpfs.includes(cpfEscolhido ?? '') ? cpfEscolhido : null;
   const ocupado = confirmar.isPending || desfazer.isPending;
 
@@ -217,7 +217,7 @@ function Formulario({ p, onClose }: { p: PessoaAberta; onClose: () => void }) {
   );
 }
 
-/** Revisão de uma pessoa, aberta em Identidades, Clientes, Pedidos e Pagamentos. A decisão é sempre do usuário. */
+/** Revisão de uma pessoa, aberta em Identidades, Clientes, Pedidos e Pagamentos. RN-07: a decisão é sempre do usuário. */
 export function IdentidadeModal({ alvo, onClose }: { alvo: AlvoIdentidade; onClose: () => void }) {
   const pessoa = useQuery({
     queryKey: [IDENTIDADES_KEY, alvo.origem, alvo.uid],

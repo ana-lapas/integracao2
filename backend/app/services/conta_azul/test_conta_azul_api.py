@@ -81,7 +81,7 @@ UID = "11111111-1111-1111-1111-111111111111"
 
 
 @pytest.mark.parametrize("metodo,rota", [
-    ("POST", "/sync/bulk"), ("GET", "/contatos?search=ana"), ("GET", "/empresa"),
+    ("POST", "/sync/bulk"), ("GET", "/contatos?search=ana"), ("GET", "/empresa"), ("GET", "/escolhas"),
     ("POST", f"/payments/{UID}/ignorar"), ("POST", f"/payments/{UID}/restaurar"),
 ])
 def test_acoes_exigem_jwt(anonimo, metodo, rota):
@@ -92,10 +92,12 @@ def test_bulk_repassa_os_uids_e_valida_a_lista(logado):
     with patch.object(api, "sync_conta_azul_stream", return_value=iter(["data: {}\n\n"])) as stream:
         resp = logado.post(f"{BASE}/sync/bulk", json={"payment_uids": [UID]})
         assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/event-stream")
-        stream.assert_called_once_with([UID])
+        stream.assert_called_once_with([UID], [])
+        assert logado.post(f"{BASE}/sync/bulk", json={"order_uids": [UID]}).status_code == 200
+        stream.assert_called_with([], [UID])
         for lista in ([], ["nao-e-uuid"], [UID] * 501):
             assert logado.post(f"{BASE}/sync/bulk", json={"payment_uids": lista}).status_code == 422
-    stream.assert_called_once()
+    assert stream.call_count == 2
 
 
 @pytest.mark.parametrize("erro,status", [

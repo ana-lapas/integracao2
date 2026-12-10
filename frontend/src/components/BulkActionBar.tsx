@@ -15,7 +15,7 @@ export function BulkActionBar({ envio: e }: { envio: EnvioContaAzul }) {
       {!isPending && data && (
         <div role="status" className="mb-2">
           {data.dry_run && <strong>Simulação, nada foi enviado: </strong>}
-          {plural(data.receitas ?? 0, 'receita', 'receitas')}, {plural(data.baixas ?? 0, 'baixa', 'baixas')}, {plural(data.erros, 'erro', 'erros')}
+          {plural(data.receitas ?? 0, 'entrada criada', 'entradas criadas')} em aberto ({plural(data.parcelas ?? 0, 'parcela', 'parcelas')}), {plural(data.erros, 'erro', 'erros')}
           {!!data.verificar_manual && `, ${data.verificar_manual} para verificar no Conta Azul`}
           {!!data.pulados?.length && (
             <details className="mt-1 text-slate-600">
@@ -33,7 +33,7 @@ export function BulkActionBar({ envio: e }: { envio: EnvioContaAzul }) {
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           {n > 0 && (
-            <BotaoEnviar dryRun={e.dryRun} disabled={e.ocupado} onClick={() => e.enviar([...e.marcados].map(([id, uids]) => ({ id, uids })))}>
+            <BotaoEnviar dryRun={e.dryRun} disabled={e.ocupado} onClick={() => e.enviar([...e.marcados.values()])}>
               Enviar {plural(n, 'selecionado', 'selecionados')} para Conta Azul
             </BotaoEnviar>
           )}

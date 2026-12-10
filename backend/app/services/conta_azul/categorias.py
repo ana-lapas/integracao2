@@ -1,4 +1,4 @@
-"""Produto da Eskolare → categoria do Conta Azul, a partir do mapeamento feito na tela Produtos."""
+"""RN-06: produto da Eskolare → categoria do Conta Azul, a partir do mapeamento feito na tela Produtos."""
 import logging
 
 from sqlalchemy import text
@@ -47,7 +47,7 @@ def obter_categoria_padrao() -> str:
 
 def obter_uuid_produto_eskolare(titulo_produto: str, uid: str | None = None,
                                 padrao: str | None = None) -> tuple[str, bool]:
-    """(categoria, mapeado). Busca por uid, depois por título exato, depois a padrão.
+    """RN-06: (categoria, mapeado). Busca por uid, depois por título exato, depois a padrão.
 
     O uid vem primeiro porque a Eskolare renomeia o mesmo produto a cada ano
     (ex.: "Agenda Escolar ... 2024" → "... 2025").

@@ -11,7 +11,7 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.api.v1.erros_ca import erros_ca as _erros_ca, mensagem_ca as _mensagem_ca
 from app.core.security import require_auth
@@ -19,7 +19,7 @@ from app.services.conta_azul import auth, configuracoes, contatos
 from app.services.conta_azul.receitas import ContaAzulApiError
 from app.services.conta_azul.settings import get_settings
 from app.services.conta_azul.sync import (
-    AcaoInvalidaError, PagamentoNaoEncontradoError, SyncEmAndamentoError, ignorar_payment, mensagem_erro, restaurar_payment, resumo_status,
+    AcaoInvalidaError, PagamentoNaoEncontradoError, SyncEmAndamentoError, ignorar_payment, listar_escolhas, mensagem_erro, restaurar_payment, resumo_status,
     sync_conta_azul, sync_conta_azul_stream,
 )
 
@@ -78,18 +78,25 @@ def disconnect():
 
 @router.post("/sync/stream", dependencies=[Depends(require_auth)])
 def sync_stream():
-    """SSE: starting → started/progress (fase receitas, depois baixas) → done | error."""
+    """SSE: starting → started → progress → done | error. Cria as entradas em aberto, sem baixa."""
     return StreamingResponse(sync_conta_azul_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 class BulkIn(BaseModel):
-    payment_uids: list[UUID] = Field(min_length=1, max_length=500)
+    payment_uids: list[UUID] = Field([], max_length=500)
+    order_uids: list[UUID] = Field([], max_length=500)      # só pedidos sem pagamento autorizado
+
+    @model_validator(mode="after")
+    def _ao_menos_um(self):
+        if not self.payment_uids and not self.order_uids:
+            raise ValueError("Escolha ao menos um pagamento ou pedido.")
+        return self
 
 
 @router.post("/sync/bulk", dependencies=[Depends(require_auth)])
 def sync_bulk(body: BulkIn):
-    """SSE: envia só os pagamentos escolhidos (1 ou mais). `done.pulados` diz quais ficaram de fora."""
-    return StreamingResponse(sync_conta_azul_stream([str(u) for u in body.payment_uids]),
+    """SSE: envia só os pagamentos/pedidos escolhidos. `done.pulados` diz quais ficaram de fora."""
+    return StreamingResponse(sync_conta_azul_stream([str(u) for u in body.payment_uids], [str(u) for u in body.order_uids]),
                              media_type="text/event-stream", headers=SSE_HEADERS)
 
 
@@ -165,6 +172,15 @@ def buscar_contatos(search: str = Query(min_length=3, max_length=100)):
     """Busca clientes no Conta Azul: [{id, nome, cpf, emails, ativo}]."""
     with _erros_ca():
         return contatos.pesquisar(search)
+
+
+@router.get("/escolhas", dependencies=[Depends(require_auth)])
+def escolhas():
+    """RN-13: pedidos com vários pagamentos autorizados, à espera de o usuário escolher quais criar.
+
+    A escolha usa as rotas que já existem: /sync/bulk (criar) e /payments/{uid}/ignorar (não criar).
+    """
+    return listar_escolhas()
 
 
 @router.post("/payments/{uid}/ignorar", dependencies=[Depends(require_auth)])

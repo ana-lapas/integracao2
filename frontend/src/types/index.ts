@@ -103,8 +103,8 @@ export interface SyncProgress { atual: number; total: number; }
 /** Eventos SSE de POST /api/v1/eskolare/sync/customers/stream (ver SPEC_CUSTOMERS.md) */
 export type SyncStreamEvent =
   | { status: 'starting'; dry_run?: boolean }
-  | { status: 'started'; total_estimado: number; fase?: string }
-  | { status: 'progress'; page: number; total_so_far: number; total_estimado: number; inseridos: number; erros: number; fase?: string }
+  | { status: 'started'; total_estimado: number }
+  | { status: 'progress'; page: number; total_so_far: number; total_estimado: number; inseridos: number; erros: number }
   | ({ status: 'done'; total: number; inseridos: number; erros: number; duracao_s: number } & Partial<ContaAzulSyncExtras>)
   | { status: 'error'; message: string };
 
@@ -112,8 +112,8 @@ export type SyncStreamDone = Extract<SyncStreamEvent, { status: 'done' }>;
 
 /** Campos extras do `done` do sync Conta Azul (ver SPEC_CONTA_AZUL.md) */
 export interface ContaAzulSyncExtras {
-  receitas: number; baixas: number; aguardando: number; sem_mapeamento: number;
-  verificar_manual: number; dry_run: boolean; aguardando_identidade: number;
+  receitas: number; parcelas: number; sem_mapeamento: number;   // entradas criadas em aberto (o sistema não dá baixa)
+  verificar_manual: number; dry_run: boolean; aguardando_identidade: number; aguardando_escolha: number;
   pulados: { code: string; motivo: string }[];   // envio manual: escolhidos que não puderam ir
 }
 
@@ -165,11 +165,19 @@ export interface ContaAzulStatus {
   dry_run: boolean;
   data_corte: string;
   config_ok: boolean;
-  pendentes: { receitas: number; baixas: number };
-  enviados: { receitas: number; baixas: number };
-  erros: { receitas: number; baixas: number };
+  pendentes: number; enviados: number; erros: number;   // pedidos
   verificar_manual: number;
   aguardando_identidade: number;   // pedidos parados até confirmar a identidade do cliente
+  aguardando_escolha: number;      // RN-13: pedidos com vários pagamentos, à espera da escolha
+}
+
+/** GET /api/v1/conta-azul/escolhas */
+export interface EscolhaPagamentos {
+  eskolare_uid: string; order_number: string; customer_name: string | null; total: Money;
+  pagamentos: {
+    uid: string; code: string; amount: Money; installments: number | null; installment_amount: Money;
+    forma: string | null; date_paid: string | null; status_envio: SyncStatus; mensagem_erro: string | null;
+  }[];
 }
 
 /** Opção de select vinda do Conta Azul (categoria ou conta financeira) */

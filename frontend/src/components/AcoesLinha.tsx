@@ -32,7 +32,7 @@ export function AcoesLinha({ onEditar, onDetalhes, envio }: Props) {
       <Icone icone={Pencil} dica="Editar" onClick={onEditar} />
       {envio && (
         <>
-          <Icone icone={Send} cor="hover:text-emerald-600" disabled={!envio.acoes.enviar.length || envio.ocupado} onClick={envio.onEnviar}
+          <Icone icone={Send} cor="hover:text-emerald-600" disabled={!(envio.acoes.enviar || envio.acoes.escolher) || envio.ocupado} onClick={envio.onEnviar}
             dica={envio.acoes.motivo ? `Enviar para o Conta Azul (${envio.acoes.motivo})` : 'Enviar para o Conta Azul'} />
           {envio.acoes.restaurar.length
             ? <Icone icone={RotateCcw} dica="Restaurar" disabled={envio.ocupado} onClick={envio.onRestaurar} />

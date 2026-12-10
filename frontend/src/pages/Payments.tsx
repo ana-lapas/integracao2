@@ -66,7 +66,7 @@ export function PaymentsPage() {
     setOffset(Math.max(0, Math.ceil(total / PAGE_SIZE) - 1) * PAGE_SIZE);
   }
   const linhas = (payments.data?.items ?? []).map(p => ({ p, id: p.eskolare_uid, acoes: acoesDoPagamento(p) }));
-  const enviaveis = linhas.filter(l => l.acoes.enviar.length).map(l => ({ id: l.id, uids: l.acoes.enviar }));
+  const enviaveis = linhas.flatMap(l => l.acoes.enviar ?? []);
 
   return (
     <div className={ui.pagina}>
@@ -122,7 +122,7 @@ export function PaymentsPage() {
                   <tr key={id} onClick={() => setAberto(p)} className={`${ui.linha} cursor-pointer ${envio.marcados.has(id) ? 'bg-blue-50' : ''}`}>
                     <td className={ui.td} onClick={e => e.stopPropagation()} title={acoes.motivo ?? undefined}>
                       <input type="checkbox" aria-label={`Selecionar ${p.code ?? id}`} checked={envio.marcados.has(id)}
-                        disabled={!acoes.enviar.length || envio.ocupado} onChange={e => envio.marcar([{ id, uids: acoes.enviar }], e.target.checked)} />
+                        disabled={!acoes.enviar || envio.ocupado} onChange={e => acoes.enviar && envio.marcar([acoes.enviar], e.target.checked)} />
                     </td>
                     <td className={`${ui.td} font-mono whitespace-nowrap`}>{p.code ?? '—'}</td>
                     <td className={ui.td}>{p.customer_name ?? '—'}</td>
@@ -137,7 +137,7 @@ export function PaymentsPage() {
                     <td className={ui.td}>
                       <AcoesLinha onDetalhes={() => setAberto(p)} onEditar={() => setEditando(id)} envio={{
                         acoes, ocupado: envio.ocupado,
-                        onEnviar: () => envio.enviar([{ id, uids: acoes.enviar }]),
+                        onEnviar: () => acoes.enviar && envio.enviar([acoes.enviar]),
                         onIgnorar: () => envio.ignorar({ id, uids: acoes.ignorar }, p.code ?? ''),
                         onRestaurar: () => envio.restaurar({ id, uids: acoes.restaurar }),
                       }} />

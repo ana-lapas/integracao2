@@ -7,6 +7,7 @@ import { AcoesLinha } from '../components/AcoesLinha';
 import { BarraFiltros, CampoBusca, CampoFiltro, Periodo } from '../components/BarraFiltros';
 import { SyncEskolare } from '../components/BotoesSync';
 import { BulkActionBar } from '../components/BulkActionBar';
+import { EscolherPagamentos } from '../components/EscolherPagamentos';
 import { IdentidadeModal } from '../components/IdentidadeModal';
 import { OrderDetails, StatusBadge } from '../components/OrderDetails';
 import { Cabecalho, CardResumo, Chip, EnvioBadge, Paginacao } from '../components/ui';
@@ -31,6 +32,7 @@ export function OrdersPage() {
   const [filtros, setFiltros] = useState<Filtros>({ ...FILTROS_VAZIOS, search: searchParams.get('search') ?? '' });
   const [aberto, setAberto] = useState<EskolareOrder | null>(null);
   const [editando, setEditando] = useState<string | null>(null);
+  const [escolhendo, setEscolhendo] = useState<string | null>(null);
   const sync = useSyncPedidos();
   const envio = useEnvioContaAzul(['pedido', 'pedidos']);
 
@@ -60,12 +62,12 @@ export function OrdersPage() {
   const resumo = orders.data?.resumo;
   const total = orders.data?.total ?? 0;
   const linhas = (orders.data?.items ?? []).map(o => ({ o, id: o.eskolare_uid, acoes: acoesDoPedido(o) }));
-  const enviaveis = linhas.filter(l => l.acoes.enviar.length).map(l => ({ id: l.id, uids: l.acoes.enviar }));
+  const enviaveis = linhas.flatMap(l => l.acoes.enviar ?? []);
 
   return (
     <div className={ui.pagina}>
       <Cabecalho icone={ReceiptText} titulo="Pedidos"
-        descricao="Pedidos baixados da Eskolare. Enviar ou ignorar um pedido vale para todos os pagamentos autorizados dele.">
+        descricao="Pedidos baixados da Eskolare. Enviar cria as entradas em aberto no Conta Azul, uma por pagamento autorizado.">
         <SyncEskolare mutation={sync.mutation} progress={sync.progress} ultima={fmtData(resumo?.ultima_sync ?? null)}
           resumo={d => `${d.total} pedidos processados, ${d.inseridos} gravados, ${d.erros} erros.`} />
       </Cabecalho>
@@ -112,7 +114,7 @@ export function OrdersPage() {
                     <tr key={id} onClick={() => setAberto(o)} className={`${ui.linha} cursor-pointer ${envio.marcados.has(id) ? 'bg-blue-50' : ''}`}>
                       <td className={ui.td} onClick={e => e.stopPropagation()} title={acoes.motivo ?? undefined}>
                         <input type="checkbox" aria-label={`Selecionar ${o.order_number}`} checked={envio.marcados.has(id)}
-                          disabled={!acoes.enviar.length || envio.ocupado} onChange={e => envio.marcar([{ id, uids: acoes.enviar }], e.target.checked)} />
+                          disabled={!acoes.enviar || envio.ocupado} onChange={e => acoes.enviar && envio.marcar([acoes.enviar], e.target.checked)} />
                       </td>
                       <td className={`${ui.td} whitespace-nowrap`}>{o.order_number}</td>
                       <td className={ui.td}>{o.customer_name ?? '—'}</td>
@@ -125,7 +127,7 @@ export function OrdersPage() {
                       <td className={ui.td}>
                         <AcoesLinha onDetalhes={() => setAberto(o)} onEditar={() => setEditando(id)} envio={{
                           acoes, ocupado: envio.ocupado,
-                          onEnviar: () => envio.enviar([{ id, uids: acoes.enviar }]),
+                          onEnviar: () => { if (acoes.escolher) setEscolhendo(id); else if (acoes.enviar) envio.enviar([acoes.enviar]); },
                           onIgnorar: () => envio.ignorar({ id, uids: acoes.ignorar }, o.order_number),
                           onRestaurar: () => envio.restaurar({ id, uids: acoes.restaurar }),
                         }} />
@@ -147,6 +149,7 @@ export function OrdersPage() {
 
       <BulkActionBar envio={envio} />
       {aberto && <OrderDetails order={aberto} onClose={() => setAberto(null)} />}
+      {escolhendo && <EscolherPagamentos orderUid={escolhendo} onClose={() => setEscolhendo(null)} />}
       {editando && <IdentidadeModal alvo={{ origem: 'orders', uid: editando }} onClose={() => setEditando(null)} />}
     </div>
   );

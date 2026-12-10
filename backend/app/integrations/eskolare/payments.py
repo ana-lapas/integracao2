@@ -9,7 +9,7 @@ Regras (CLAUDE.md §4 / SPEC_PAYMENTS.md):
   é salvo à parte (pode ser < total em `partially-charged`).
 - `order_uid` NÃO é resolvido aqui: o orquestrador faz o lookup em lote por
   página (1 query) e passa o mapa `order_number → order_uid`.
-- Re-sync NUNCA toca em conta_azul_baixa_id/status_envio/tentativas_envio/mensagem_erro.
+- RN-12: re-sync NUNCA toca em conta_azul_baixa_id/status_envio/tentativas_envio/mensagem_erro.
 """
 import json
 import logging

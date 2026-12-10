@@ -4,7 +4,7 @@ O catálogo da API só traz produtos "pai"/avulsos. As variações (ex.: "Bermud
 Tamanho 06") só existem dentro dos pedidos, então a lista é completada a partir
 de `eskolare_orders` — sem isso elas nunca poderiam ser mapeadas.
 
-Re-sync NUNCA toca em conta_azul_uuid/categoria_conta_azul (mapeamento manual).
+RN-12: re-sync NUNCA toca em conta_azul_uuid/categoria_conta_azul (mapeamento manual, usado na RN-06).
 """
 import logging
 import time

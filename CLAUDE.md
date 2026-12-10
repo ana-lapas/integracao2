@@ -21,7 +21,7 @@ Plataforma de conciliação financeira para uma escola. Integra 3 sistemas:
 
 - **Sophia** (ERP escolar): lançamentos, alunos, responsáveis
 - **Eskolare** (marketplace): pedidos (orders) e pagamentos (payments)
-- **Conta Azul** (ERP financeiro): destino das receitas e baixas
+- **Conta Azul** (ERP financeiro): destino das receitas
 
 Objetivo: eliminar o trabalho manual de lançar pagamentos no Conta Azul. O diretor vê no dashboard o que foi sincronizado, o que falhou e o que precisa de ajuste manual.
 
@@ -52,7 +52,7 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 
 - [x] Criar `SPEC_CONTA_AZUL.md`
 - [x] Backend: migrar OAuth e funções base do CA para `app/services/conta_azul/`
-- [x] Backend: `sync.py` (SSE + 1 receita com N parcelas por payment + baixas)
+- [x] Backend: `sync.py` (SSE + 1 receita com N parcelas em aberto por payment)
 - [x] Backend: endpoints (status, connect-url, callback, sync/stream, sync)
 - [x] Backend: flag `CONTA_AZUL_DRY_RUN` para testar payloads sem gravar no CA real
 - [x] Frontend: botão "Sincronizar Conta Azul" e status da conexão no Dashboard (`FluxoCard`); conexão em Configurações (`ConexaoContaAzul`)
@@ -62,7 +62,7 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 - [x] Configurações (`/settings`): conta e categoria padrão, sync de categorias
 - [x] Pagamentos: envio em massa/individual, ignorar/restaurar e vínculo manual de contato
 - [x] Identidades (`/identities`): união de cadastros confirmada pelo usuário
-- [x] Envio real verificado na conta de teste com dados fictícios (receita, parcelas, baixas, recuperação)
+- [x] Envio real verificado na conta de teste com dados fictícios (receita, parcelas em aberto, recuperação)
 - [ ] Envio dos pedidos reais à conta de teste e conferência
 - [ ] Virada para produção
 
@@ -92,9 +92,9 @@ backend/app/
 ├── services/conta_azul/ # NOVO (migração do Streamlit)
 │ ├── init.py
 │ ├── auth.py # OAuth, criptografia, get_valid_access_token
-│ ├── receitas.py # criar_evento_financeiro, recuperar_receita, realizar_baixa
+│ ├── receitas.py # criar_evento_financeiro, recuperar_receita
 │ ├── contatos.py # contato no CA a partir da identidade confirmada
-│ ├── sync.py # orquestrador (orders -> receitas, payments -> baixas)
+│ ├── sync.py # orquestrador (payments/orders -> entradas em aberto)
 │ └── test.py
 ├── api/v1/eskolare.py
 ├── api/v1/conta_azul.py # NOVO (endpoints do CA)
@@ -107,6 +107,8 @@ backend/app/
 ---
 
 ## 4. Regras invioláveis
+
+> **Regras de negócio do envio ao Conta Azul (RN-01 a RN-13)**: fonte única em `backend/app/services/conta_azul/__init__.py`. O código cita o número em cada ponto. Mudou a regra → altere lá, procure o número e ajuste os testes.
 
 ### Segurança
 - **NUNCA** expor `ESKOLARE_INTEGRATION_BEARER_TOKEN`, `SUPABASE_JWT_SECRET`, `CLIENT_SECRET`, `service_role` key no frontend
@@ -129,11 +131,12 @@ backend/app/
 - **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products` e `identidade_contato_ca`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
 - **Categoria no CA**: vem de `eskolare_products` (uid → título → padrão), nunca do mapeamento do Sophia.
 - **Contato no CA**: vem da identidade confirmada (`services/identidade.py` → `conta_azul/contatos.py`). Sem identidade, o pedido não é enviado. CPF recusado pelo CA: **nunca** recriar o contato sem CPF (duplicaria).
-- **POST no CA nunca é repetido às cegas** (5xx/timeout → `ResultadoIncertoError`); a próxima tentativa consulta antes (`recuperar_receita`, `buscar_baixa`).
+- **Eskolare NUNCA dá baixa no CA**: o envio só cria as entradas em aberto (1 por parcela; à vista = 1). A plataforma desconta uma taxa por parcela e a baixa é feita à mão no Conta Azul. Não recriar código de baixa (há teste que impede).
+- **POST no CA nunca é repetido às cegas** (5xx/timeout → `ResultadoIncertoError`); a próxima tentativa consulta antes (`recuperar_receita`).
 - **Teste × produção**: pedidos são únicos. `conta_azul_ambiente` trava o envio a outra conta até rodar `migrations/virada_producao.sql`.
 - **Conferência de clientes** (`integrations/eskolare/conferencia.py`): só leitura, só informativa. Lê `student_responsible` e `conta_azul_contato` (esta sem `tabela()`, de propósito: só o nome). Nunca usar no sync.
 - **`status_envio = 'IGNORADO'`**: nunca enviar. Order com todos os payments ignorados não gera receita.
-- **Conta Azul `DRY_RUN`**: Se `CONTA_AZUL_DRY_RUN=true`, as funções de `criar_evento_financeiro` e `realizar_baixa` apenas logam o payload e retornam um ID falso, sem chamar a API.
+- **Conta Azul `DRY_RUN`**: Se `CONTA_AZUL_DRY_RUN=true`, `criar_evento_financeiro` apenas loga o payload e retorna IDs falsos, sem chamar a API.
 
 ### Frontend
 - Frontend **só** chama FastAPI. Nunca `api.eskolare.com` nem `api-v2.contaazul.com`

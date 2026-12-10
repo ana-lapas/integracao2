@@ -1,6 +1,6 @@
 """Conferência dos responsáveis: em quais sistemas cada customer da Eskolare já existe.
 
-Só leitura e só informativa (tela Clientes): não cria vínculo nem muda o contato
+Só leitura e só informativa (tela Clientes). Quem une pessoas é a RN-07 (tela Identidades): isto não cria vínculo nem muda o contato
 usado no envio. O sync do Conta Azul não usa este módulo.
 
 Compara NOME normalizado (sem acento, maiúsculas, espaços); no Sophia, tenta também

@@ -1,4 +1,4 @@
-"""Contato (cliente) no Conta Azul a partir de uma identidade confirmada.
+"""Contato (cliente) no Conta Azul a partir de uma identidade confirmada (RN-07 e RN-08).
 
 Comportamento real da API, verificado na conta de teste em 2026-12-10:
 - POST com CPF já cadastrado → 400. NUNCA recriar sem CPF: geraria o contato duplicado.
@@ -23,7 +23,7 @@ POR_PAGINA = 50
 
 
 class RevisarIdentidadeError(Exception):
-    """Há contato parecido no CA: só o usuário decide se é a mesma pessoa."""
+    """RN-08: há contato parecido no CA, só o usuário decide se é a mesma pessoa."""
 
 
 def separar_emails(campo: str | None) -> list[str]:
@@ -85,7 +85,7 @@ def _salvar(identidade_id: str, **campos) -> None:
 
 
 def _completar(contato_id: str, pessoa: dict) -> None:
-    """Acrescenta ao contato só o que falta: e-mails novos e CPF vazio. Nunca apaga nem troca."""
+    """RN-08: acrescenta ao contato só o que falta: e-mails novos e CPF vazio. Nunca apaga nem troca."""
     atual = _request("GET", f"/v1/pessoas/{contato_id}", servico="obter_contato").json()
     existentes = separar_emails(atual.get("email"))
     novos = [e for e in pessoa["emails"] if e not in existentes]
@@ -111,7 +111,7 @@ def _criar(pessoa: dict) -> str:
 
 
 def resolver(pessoa: dict) -> str:
-    """Id do contato no CA para uma identidade confirmada.
+    """RN-08: id do contato no CA para uma identidade confirmada.
 
     `pessoa` (identidade.carregar_para_envio): id, nome, cpf, emails, chaves_nome, modo, contato_uuid, contato_nome, completado.
     - contato já definido → completa uma vez e usa;
@@ -141,7 +141,7 @@ def resolver(pessoa: dict) -> str:
             try:
                 contato_id, nome, criado = _criar(pessoa), pessoa["nome"], True
             except ResultadoIncertoError:
-                # Pode ter sido criado: na próxima vez procurar de novo, não criar às cegas
+                # RN-10: pode ter sido criado; na próxima vez procurar de novo, não criar às cegas
                 _salvar(pessoa["id"], modo="auto")
                 raise
         _salvar(pessoa["id"], contato_uuid=contato_id, contato_nome=nome)
@@ -156,6 +156,6 @@ def resolver(pessoa: dict) -> str:
 
 
 def empresa_conectada() -> dict:
-    """Dados da empresa dona do token: a tela mostra antes de enviar."""
+    """RN-11: dados da empresa dona do token, a tela mostra antes de enviar."""
     d = _request("GET", "/v1/pessoas/conta-conectada", servico="conta_conectada").json()
     return {"nome": d.get("nome_fantasia") or d.get("razao_social") or "(sem nome)", "documento": d.get("documento") or None}

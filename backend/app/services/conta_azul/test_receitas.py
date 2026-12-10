@@ -159,10 +159,7 @@ def test_dry_run_nao_chama_api(http):
     parcelas = ca.montar_parcelas(Decimal("94.80"), 3, Decimal("31.59"), date(2026, 1, 15))
     with patch.object(ca, "dry_run", return_value=True):
         evento, ids = _criar(parcelas)
-        baixa = ca.realizar_baixa(id_parcela="p1", data_pagamento=date(2026, 1, 15), valor=Decimal("1"),
-                                  metodo="PIX_PAGAMENTO_INSTANTANEO", conta_id="conta", observacao="x")
-        assert ca.buscar_baixa("p1") is None
-    assert evento.startswith("DRYRUN-") and len(ids) == 3 and baixa.startswith("DRYRUN-")
+    assert evento.startswith("DRYRUN-") and len(ids) == 3
     assert http["chamadas"] == []
 
 
@@ -170,7 +167,7 @@ def test_dry_run_nao_chama_api(http):
 def test_request_401_renova_token_e_repete(http):
     http["respostas"] += [httpx.Response(401), httpx.Response(200, json={"itens": []})]
     with patch.object(ca, "_invalidar_cache_token") as invalidar:
-        assert ca.buscar_baixa("p1") is None
+        assert ca.listar_parcelas_evento("ev") == []
     invalidar.assert_called_once()
     assert len(http["chamadas"]) == 2
 
@@ -178,34 +175,9 @@ def test_request_401_renova_token_e_repete(http):
 def test_request_erro_persistente_grava_log(http):
     http["respostas"] += [httpx.Response(503)] * 4
     with pytest.raises(ca.ContaAzulApiError):
-        ca.buscar_baixa("p1")
+        ca.listar_parcelas_evento("ev")
     assert len(http["chamadas"]) == 4          # 1 + 3 retries
     http["log_erro"].assert_called_once()
-
-
-# --- baixa ---------------------------------------------------------------------------------------
-def test_realizar_baixa(http):
-    http["respostas"].append(httpx.Response(201, json={"id": "b1"}))
-    r = ca.realizar_baixa(id_parcela="p1", data_pagamento=date(2026, 1, 15), valor=Decimal("31.62"),
-                          metodo="CARTAO_CREDITO", conta_id="conta", observacao="Eskolare ORD-1 (Visa)")
-    assert r == "b1"
-    (req,) = http["chamadas"]
-    assert req.method == "POST" and req.url.path == "/v1/financeiro/eventos-financeiros/parcelas/p1/baixa"
-    body = json.loads(req.content)
-    assert body["data_pagamento"] == "2026-01-15"
-    assert body["composicao_valor"]["valor_bruto"] == 31.62
-    assert body["metodo_pagamento"] == "CARTAO_CREDITO"
-
-
-def test_buscar_baixa_existente(http):
-    http["respostas"].append(httpx.Response(200, json=[{"id": "b9"}]))
-    assert ca.buscar_baixa("p1") == "b9"
-    assert http["chamadas"][0].url.path == "/v1/financeiro/eventos-financeiros/parcelas/p1/baixa"
-
-
-def test_buscar_baixa_404_e_none(http):
-    http["respostas"].append(httpx.Response(404))
-    assert ca.buscar_baixa("p1") is None
 
 
 # --- POST nunca é repetido às cegas ----------------------------------------------------------------
@@ -262,12 +234,3 @@ def test_recuperar_com_numero_de_parcelas_errado_para(http):
                           httpx.Response(200, json=[{"id": "a"}, {"id": "b"}])]
     with pytest.raises(ca.RespostaIncompletaError):
         ca.recuperar_receita("ESK-ORD-1", "1-01", PARCELAS_1)
-
-
-def test_baixa_sem_id_consulta_em_vez_de_inventar(http):
-    kw = dict(id_parcela="p1", data_pagamento=date(2026, 1, 15), valor=Decimal("1"), metodo=None, conta_id="c", observacao="")
-    http["respostas"] += [httpx.Response(200), httpx.Response(200, json=[{"id": "b7"}])]
-    assert ca.realizar_baixa(**kw) == "b7"
-    http["respostas"] += [httpx.Response(200), httpx.Response(200, json=[])]
-    with pytest.raises(ca.ResultadoIncertoError):
-        ca.realizar_baixa(**kw)
