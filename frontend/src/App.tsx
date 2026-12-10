@@ -7,6 +7,8 @@ import { DashboardPage } from './pages/Dashboard';
 import { CustomersPage } from './pages/Customers';
 import { OrdersPage } from './pages/Orders';
 import { PaymentsPage } from './pages/Payments';
+import { ProductsPage } from './pages/Products';
+import { SettingsPage } from './pages/Settings';
 import { NavBar } from './components/NavBar';
 import { DebugConsole } from './components/DebugConsole';
 
@@ -31,6 +33,8 @@ export default function App() {
           <Route path="/customers" element={<ProtectedRoute><CustomersPage /></ProtectedRoute>} />
           <Route path="/orders" element={<ProtectedRoute><OrdersPage /></ProtectedRoute>} />
           <Route path="/payments" element={<ProtectedRoute><PaymentsPage /></ProtectedRoute>} />
+          <Route path="/products" element={<ProtectedRoute><ProductsPage /></ProtectedRoute>} />
+          <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
         <DebugConsole />

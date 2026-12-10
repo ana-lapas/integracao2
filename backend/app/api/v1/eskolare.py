@@ -1,8 +1,11 @@
 """Router FastAPI para Eskolare. Todas as rotas exigem JWT do Supabase."""
 from datetime import date
+from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from app.core.security import require_auth
 from app.integrations.eskolare.customer_sync import (
@@ -13,6 +16,9 @@ from app.integrations.eskolare.order_sync import sync_orders, sync_orders_stream
 from app.integrations.eskolare.orders import listar_orders
 from app.integrations.eskolare.payment_sync import sync_payments, sync_payments_stream
 from app.integrations.eskolare.payments import listar_payments
+from app.integrations.eskolare.products import (
+    ProdutoNaoEncontradoError, listar_products, mapear_product, sync_products,
+)
 
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
@@ -119,3 +125,40 @@ def sync_payments_endpoint():
 def sync_payments_stream_endpoint():
     """SSE: eventos starting/started/progress/done/error (ver SPEC_PAYMENTS.md)."""
     return StreamingResponse(sync_payments_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+# --- products (mapeamento para categorias do Conta Azul) -----------------------------
+class MapeamentoProduto(BaseModel):
+    conta_azul_uuid: str | None              # obrigatório no corpo; null desfaz o mapeamento
+    categoria_conta_azul: str | None = None  # informativo: o nome gravado vem da lista local
+
+
+@router.post("/sync/products")
+def sync_products_endpoint():
+    """Catálogo da Eskolare + variações vistas em pedidos. Preserva o mapeamento."""
+    try:
+        return sync_products()
+    except Exception as e:
+        raise HTTPException(500, mensagem_erro(e)) from e
+
+
+@router.get("/products")
+def list_products(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    search: str | None = Query(None, max_length=100),
+    status: Literal["mapeado", "pendente"] | None = None,
+):
+    """Lista produtos (paginado + filtros) e o resumo de mapeamento."""
+    return listar_products(limit=limit, offset=offset, search=search, status=status)
+
+
+@router.patch("/products/{uid}")
+def map_product(uid: UUID, body: MapeamentoProduto):
+    """Define a categoria do Conta Azul de um produto."""
+    try:
+        return mapear_product(str(uid), body.conta_azul_uuid)
+    except ProdutoNaoEncontradoError as e:
+        raise HTTPException(404, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e

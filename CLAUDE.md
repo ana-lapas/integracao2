@@ -51,12 +51,15 @@ Objetivo: eliminar o trabalho manual de lançar pagamentos no Conta Azul. O dire
 Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py` e `conta_azul_receitas_v1.py` (projeto antigo Streamlit).
 
 - [x] Criar `SPEC_CONTA_AZUL.md`
-- [ ] Backend: migrar OAuth e funções base do CA para `app/services/conta_azul/`
-- [ ] Backend: `conta_azul_sync.py` (SSE + sync de orders e payments do Eskolare para o CA)
-- [ ] Backend: 4 endpoints (status, connect-url, callback, sync/stream)
-- [ ] Backend: flag `CONTA_AZUL_DRY_RUN` para testar payloads sem gravar no CA real
-- [ ] Frontend: botão "Sincronizar Conta Azul" e status da conexão no Dashboard
-- [ ] Testes: `test_conta_azul_sync.py`
+- [x] Backend: migrar OAuth e funções base do CA para `app/services/conta_azul/`
+- [x] Backend: `sync.py` (SSE + 1 receita com N parcelas por payment + baixas)
+- [x] Backend: endpoints (status, connect-url, callback, sync/stream, sync)
+- [x] Backend: flag `CONTA_AZUL_DRY_RUN` para testar payloads sem gravar no CA real
+- [x] Frontend: botão "Sincronizar Conta Azul" e status da conexão no Dashboard (`ContaAzulCard`)
+- [x] Testes: `test_auth.py`, `test_receitas.py`, `test_conta_azul_sync.py`
+- [x] Ambientes do CA (`CONTA_AZUL_ENV`): credencial e tabelas `_dev` isoladas da produção
+- [x] Produtos (`/products`): sync + mapeamento produto → categoria do CA
+- [x] Configurações (`/settings`): conta e categoria padrão, sync de categorias
 - [ ] Verificação: sync real no CA (dry-run e depois real)
 
 ### 📋 Pendente
@@ -64,7 +67,6 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 - Cron GitHub Actions + alerta por email
 - Deploy Railway
 - (Fase 2) Conciliação de `payment_match` (Sophia) com `eskolare_orders` (Eskolare)
-- (Fase 2) Expandir `installments > 1` em N parcelas no CA
 
 ---
 ## 3. Arquitetura do backend
@@ -119,6 +121,8 @@ backend/app/
 - **`eskolare_orders`**: `customer_uid` fica NULL (API não retorna). Aluno fica em `groups` (JSONB).
 - **`eskolare_payments`**: `order_uid` linkado via `order_number`. Cartão (`funding_instrument`) NUNCA é salvo.
 - **Separação Sophia vs Eskolare**: A tabela `payment_match` e `sophia_lancamento` são do fluxo Sophia. O sync do CA para o Eskolare lê **apenas** `eskolare_orders` e `eskolare_payments`. Não misturar as queries.
+- **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias` e `eskolare_products`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
+- **Categoria no CA**: vem de `eskolare_products` (uid → título → padrão), nunca do mapeamento do Sophia.
 - **Conta Azul `DRY_RUN`**: Se `CONTA_AZUL_DRY_RUN=true`, as funções de `criar_evento_financeiro` e `realizar_baixa` apenas logam o payload e retornam um ID falso, sem chamar a API.
 
 ### Frontend
@@ -144,6 +148,6 @@ backend/app/
 - **Não** salvar `funding_instrument` em `eskolare_payments` (PCI).
 - **Não** fazer 1 query de `order_uid` por payment — usar `ANY(:order_numbers)`.
 - **Não** confundir `amount` com `captured_amount`.
-- **Não** expandir `installments > 1` no MVP.
+- **Expandir** `installments > 1` em N parcelas no CA: 1 receita por payment autorizado (ver `SPEC_CONTA_AZUL.md`).
 - **Não** importar `streamlit`, `pandas`, `SofiaAPI` ou `payment_match` no código novo do Conta Azul.
 - **Não** rodar o sync do Conta Azul sem `CONTA_AZUL_DRY_RUN=true` na primeira vez.

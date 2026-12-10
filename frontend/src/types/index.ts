@@ -88,10 +88,59 @@ export interface SyncProgress { atual: number; total: number; }
 
 /** Eventos SSE de POST /api/v1/eskolare/sync/customers/stream (ver SPEC_CUSTOMERS.md) */
 export type SyncStreamEvent =
-  | { status: 'starting' }
-  | { status: 'started'; total_estimado: number }
-  | { status: 'progress'; page: number; total_so_far: number; total_estimado: number; inseridos: number; erros: number }
-  | { status: 'done'; total: number; inseridos: number; erros: number; duracao_s: number }
+  | { status: 'starting'; dry_run?: boolean }
+  | { status: 'started'; total_estimado: number; fase?: string }
+  | { status: 'progress'; page: number; total_so_far: number; total_estimado: number; inseridos: number; erros: number; fase?: string }
+  | ({ status: 'done'; total: number; inseridos: number; erros: number; duracao_s: number } & Partial<ContaAzulSyncExtras>)
   | { status: 'error'; message: string };
 
 export type SyncStreamDone = Extract<SyncStreamEvent, { status: 'done' }>;
+
+/** Campos extras do `done` do sync Conta Azul (ver SPEC_CONTA_AZUL.md) */
+export interface ContaAzulSyncExtras {
+  receitas: number; baixas: number; aguardando: number; sem_mapeamento: number;
+  verificar_manual: number; dry_run: boolean;
+}
+
+/** GET /api/v1/conta-azul/status */
+export interface ContaAzulStatus {
+  conectado: boolean;
+  expira_em: string | null;
+  atualizado_em: string | null;
+  ambiente: 'production' | 'development';
+  dry_run: boolean;
+  data_corte: string;
+  config_ok: boolean;
+  pendentes: { receitas: number; baixas: number };
+  enviados: { receitas: number; baixas: number };
+  erros: { receitas: number; baixas: number };
+  verificar_manual: number;
+}
+
+/** Opção de select vinda do Conta Azul (categoria ou conta financeira) */
+export interface OpcaoContaAzul { id: string; nome: string; }
+
+/** GET/POST /api/v1/conta-azul/configuracoes */
+export interface ContaAzulConfig { id: number; conta_financeira: string; categoria: string; }
+export interface ContaAzulConfiguracoes {
+  config: ContaAzulConfig | null;
+  contas: OpcaoContaAzul[];
+  categorias: OpcaoContaAzul[];
+  aviso: string | null;   // preenchido quando não deu para ler as contas do CA
+}
+
+/** Produto da Eskolare + categoria do Conta Azul (null = pendente) */
+export interface EskolareProduct {
+  eskolare_uid: string; title: string; product_class: string | null; origem: 'catalogo' | 'pedido';
+  conta_azul_uuid: string | null; categoria_conta_azul: string | null; sincronizado_em: string;
+}
+
+/** Resposta de GET /api/v1/eskolare/products */
+export interface ProductsPage {
+  total: number;
+  items: EskolareProduct[];
+  resumo: { total: number; mapeados: number; pendentes: number };
+}
+
+/** Resposta de POST /api/v1/eskolare/sync/products */
+export interface SyncProductsResult { total: number; catalogo: number; pedidos: number; erros: number; duracao_s: number; }

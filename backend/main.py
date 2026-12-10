@@ -9,6 +9,7 @@ from app.core.logging import setup_logging
 
 setup_logging()   # antes dos imports do app: todo logger.info passa a aparecer
 
+from app.api.v1.conta_azul import router as conta_azul_router  # noqa: E402
 from app.api.v1.eskolare import router as eskolare_router  # noqa: E402
 from app.core.security import require_auth  # noqa: E402
 
@@ -16,6 +17,7 @@ logger = logging.getLogger("api")
 app = FastAPI(title="Conciliação API")
 
 app.include_router(eskolare_router)
+app.include_router(conta_azul_router)
 
 _RID_OK = re.compile(r"^[A-Za-z0-9-]{1,36}$")   # aceita só ids simples (evita log injection)
 

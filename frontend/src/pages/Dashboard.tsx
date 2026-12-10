@@ -1,4 +1,5 @@
 import { SyncButton } from '../components/SyncButton';
+import { ContaAzulCard } from '../components/ContaAzulCard';
 import { useSyncStreamMutation } from '../hooks/useSyncStreamMutation';
 import { SYNC_CUSTOMERS_ENDPOINT } from './Customers';
 import { SYNC_ORDERS_ENDPOINT } from './Orders';
@@ -18,7 +19,9 @@ export function DashboardPage() {
     <div style={{ padding: 24, fontFamily: 'system-ui' }}>
       <h1>📊 Dashboard</h1>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 16, marginBottom: 24 }}>
+      <ContaAzulCard />
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 16, marginTop: 24 }}>
         <SyncButton
           mutation={syncCustomers.mutation}
           progress={syncCustomers.progress}

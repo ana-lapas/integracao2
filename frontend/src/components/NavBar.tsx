@@ -5,6 +5,8 @@ const TABS = [
   { to: '/customers', label: '👥 Clientes' },
   { to: '/orders', label: '🧾 Pedidos' },
   { to: '/payments', label: '💳 Pagamentos' },
+  { to: '/products', label: '🏷️ Produtos' },
+  { to: '/settings', label: '⚙️ Configurações' },
 ];
 
 /** Abas das páginas protegidas. */
