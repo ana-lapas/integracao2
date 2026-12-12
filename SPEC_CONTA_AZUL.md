@@ -29,7 +29,7 @@ Ao clicar "Sincronizar Conta Azul" no Dashboard:
   (em 122/323 payments parcelados `N × installment_amount ≠ amount` por até R$0,06; o ajuste garante soma = receita).
   `installment_amount` nulo → divide `amount` em N com o resíduo na última.
 - Vencimento da parcela i = `date_authorized + (i−1) meses` (dia limitado ao último dia do mês). Regra isolada em `_somar_meses`.
-- Descrição da parcela i: `"Parcela {i}/{N} - {desc_order}"`.
+- Descrição da parcela: `desc_order`. O CA acrescenta "i/N - " sozinho (ex.: "1/3 - NOME - 9686…-01 | Itens").
 
 ### Ambientes (`CONTA_AZUL_ENV` = `production` | `development`)
 - `conta_azul_credentials` tem 1 linha por `environment` (UNIQUE). Produção = id 1 (compartilhada com o Streamlit); teste = `development`.

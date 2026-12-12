@@ -310,7 +310,7 @@ def criar_evento_financeiro(*, data_competencia: date, valor: Decimal, descricao
     """Cria 1 conta a receber com N parcelas num único POST. Retorna (evento_id, [parcela_ids]).
 
     `parcelas` vem de `montar_parcelas`. A descrição de cada parcela é
-    "Parcela {i}/{N} - {desc_parcela}". `referencia` volta em `evento.codigo_referencia`
+    `desc_parcela` (sem "i/N": o CA já põe "1/3 - " na frente; repetir ficava "1/3 - Parcela 1/3 - ..."). `referencia` volta em `evento.codigo_referencia`
     e é a prova usada por `recuperar_receita`. RN-02: as parcelas nascem em aberto e este módulo não dá baixa.
     """
     if not conta_id:
@@ -321,7 +321,7 @@ def criar_evento_financeiro(*, data_competencia: date, valor: Decimal, descricao
     itens = []
     for p in parcelas:
         item = {
-            "descricao": f"Parcela {p['numero']}/{p['total_parcelas']} - {desc_parcela}",
+            "descricao": desc_parcela,   # contém o nº do pedido, usado por recuperar_receita (RN-10)
             "data_vencimento": p["vencimento"].isoformat(),
             "nota": observacao,
             "conta_financeira": conta_id,

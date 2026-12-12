@@ -130,7 +130,7 @@ def test_criar_evento_um_post_com_n_parcelas(http):
     assert body["valor"] == 94.8 and body["referencia_externa"] == "ESK-ORD-1"
     assert body["rateio"] == [{"id_categoria": "cat", "valor": 94.8}]
     itens = body["condicao_pagamento"]["parcelas"]
-    assert [i["descricao"] for i in itens] == ["Parcela 1/3 - DESC", "Parcela 2/3 - DESC", "Parcela 3/3 - DESC"]
+    assert [i["descricao"] for i in itens] == ["DESC"] * 3          # o CA acrescenta "1/3 - " sozinho
     assert [i["detalhe_valor"]["valor_bruto"] for i in itens] == [31.59, 31.59, 31.62]
     assert [i["data_vencimento"] for i in itens] == ["2026-01-15", "2026-02-15", "2026-03-15"]
     assert {i["metodo_pagamento"] for i in itens} == {"CARTAO_CREDITO"}
