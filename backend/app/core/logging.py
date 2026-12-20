@@ -6,8 +6,13 @@ Módulos só fazem `logging.getLogger(__name__)`; nunca configuram nada.
 """
 import logging
 import os
+from contextvars import ContextVar
 
 FORMAT = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
+
+# Request id da requisição atual (o middleware do main.py preenche). Chega até os geradores
+# SSE, que rodam em thread: a mensagem de erro do sync cita o mesmo rid que está no log.
+rid_atual: ContextVar[str | None] = ContextVar("rid_atual", default=None)
 
 
 def setup_logging() -> None:

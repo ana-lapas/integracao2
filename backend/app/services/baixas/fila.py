@@ -16,6 +16,32 @@ logger = logging.getLogger(__name__)
 
 TIPO_BAIXA = "ESKOLARE_CREATE_BAIXA"
 
+MIGRACAO = "migrations/2026-12-19_transacoes.sql"
+MSG_SCHEMA = f"Banco desatualizado: rode {MIGRACAO} no Supabase."
+
+# Uma coluna que só existe no formato novo de cada tabela (o Supabase já teve uma versão antiga)
+_MARCADORES = {"eskolare_transactions": "payment_uid", "eskolare_batches": "anticipation_amount", "outbox_jobs": "tipo"}
+_schema_ok = False   # cache só do "pronto": depois de migrado não volta atrás; enquanto não, reconfere
+
+
+class SchemaDesatualizadoError(RuntimeError):
+    """A migração das baixas não rodou. `mensagem_publica` é segura para mostrar na tela."""
+    mensagem_publica = MSG_SCHEMA
+
+
+def schema_pronto() -> bool:
+    """As 3 tabelas das baixas existem no formato novo? Evita UndefinedColumn em todo canto."""
+    global _schema_ok
+    if _schema_ok:
+        return True
+    with SessionLocal() as s:
+        achados = s.execute(text("""
+            SELECT table_name, column_name FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = ANY(:t) AND column_name = ANY(:c)
+        """), {"t": list(_MARCADORES), "c": list(_MARCADORES.values())}).all()
+    _schema_ok = {(t, c) for t, c in achados} >= set(_MARCADORES.items())
+    return _schema_ok
+
 
 def dedup_key(ambiente: str, batch_number: str, installment: int) -> str:
     """Uma baixa por parcela e por conta do CA (teste e produção são contas diferentes, RN-11)."""
@@ -77,6 +103,9 @@ def reavaliar(ids: list[int] | None = None) -> dict:
 def reavaliar_pagamentos(payment_uids: list[str]) -> dict:
     """Depois de criar entradas no CA: as parcelas desses pagamentos podem ir para a fila."""
     if not payment_uids:
+        return {}
+    if not schema_pronto():   # o envio ao CA não pode falhar por causa das baixas
+        logger.warning("[baixas] %s As baixas desses pagamentos ficam para depois.", MSG_SCHEMA)
         return {}
     with SessionLocal() as s:
         ids = [r[0] for r in s.execute(text("SELECT id FROM public.eskolare_batches WHERE payment_uid = ANY(CAST(:p AS uuid[]))"),

@@ -20,7 +20,7 @@ from app.services.conta_azul.auth import ContaAzulAuthError
 from app.services.conta_azul.configuracoes import obter_configuracao_atual
 from app.services.conta_azul.receitas import ContaAzulApiError, ResultadoIncertoError, data_local
 from app.services.conta_azul.settings import get_settings
-from . import regras
+from . import fila, regras
 
 logger = logging.getLogger(__name__)
 
@@ -201,8 +201,14 @@ class _Laco(threading.Thread):
         self.parar = threading.Event()
 
     def run(self) -> None:
+        avisou = False
         while not self.parar.wait(INTERVALO_S):
             try:
+                if not fila.schema_pronto():   # 1 aviso, não um traceback por minuto
+                    if not avisou:
+                        logger.warning("[baixas] worker parado: %s Reconfere a cada minuto.", fila.MSG_SCHEMA)
+                        avisou = True
+                    continue
                 processar_fila()
             except Exception:
                 logger.exception("[baixas] laço do worker falhou; tenta de novo no próximo minuto")

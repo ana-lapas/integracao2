@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.api.v1.erros_ca import erros_ca as _erros_ca, mensagem_ca as _mensagem_ca
 from app.core.security import require_auth
-from app.services.baixas import worker as baixas
+from app.services.baixas import fila as fila_baixas, worker as baixas
 from app.services.conta_azul import auth, configuracoes, contatos
 from app.services.conta_azul.receitas import ContaAzulApiError
 from app.services.conta_azul.settings import get_settings
@@ -185,19 +185,28 @@ def escolhas():
 
 
 # --- baixas (RN-02: só parcela sacada) ------------------------------------------------------
-@router.get("/baixas", dependencies=[Depends(require_auth)])
+def _exigir_schema_baixas() -> None:
+    """503 legível se a migração das baixas não rodou (em vez de UndefinedColumn → 500)."""
+    if not fila_baixas.schema_pronto():
+        raise HTTPException(503, fila_baixas.MSG_SCHEMA)
+
+
+_BAIXAS = [Depends(require_auth), Depends(_exigir_schema_baixas)]
+
+
+@router.get("/baixas", dependencies=_BAIXAS)
 def resumo_baixas():
-    """Contagens das baixas para o Dashboard (só banco)."""
+    """Contagens das baixas para o Dashboard (só banco: não chama o Conta Azul)."""
     return baixas.resumo()
 
 
-@router.post("/baixas/processar", dependencies=[Depends(require_auth)])
+@router.post("/baixas/processar", dependencies=_BAIXAS)
 def processar_baixas():
     """Processa agora a fila (o laço do servidor já faz isso a cada minuto)."""
     return baixas.processar_fila()
 
 
-@router.post("/baixas/tentar-de-novo", dependencies=[Depends(require_auth)])
+@router.post("/baixas/tentar-de-novo", dependencies=_BAIXAS)
 def tentar_baixas_de_novo():
     """Falhas definitivas voltam para a fila (depois de corrigir a causa)."""
     return {"na_fila": baixas.tentar_falhas_de_novo()}

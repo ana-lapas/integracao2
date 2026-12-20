@@ -34,6 +34,19 @@ Eskolare ──(transações)──────────▶ banco ──(fila
 `eskolare_orders`/`eskolare_payments` não mudam. A parcela do CA vem de `eskolare_orders.conta_azul_parcelas`
 (mesmo **pagamento** e `numero == installment`).
 
+O Supabase já teve uma versão antiga destas 3 tabelas (com `raw_payload`, `attempts`, `run_after`). A migração
+troca a versão antiga **só se estiver vazia**; com dados, para sem mudar nada. Enquanto a migração não roda,
+`fila.schema_pronto()` segura tudo com a mensagem "Banco desatualizado: rode …":
+- **`/conta-azul/baixas`** responde 503.
+- **O sync de transações** para antes de chamar a Eskolare.
+- **O worker** só avisa no log.
+- **O envio ao CA** segue, sem enfileirar baixas.
+
+Postmortem 2026-12-20 ("Network Error" no `/baixas` e "Erro interno no sync"): a migração não tinha rodado,
+então `UndefinedColumn` virava 500. O 500 saía **sem header CORS**, e o axios via "Network Error". Correções:
+- o middleware do `main.py` responde o 500 com `detail` + `rid`, dentro do CORS;
+- `mensagem_erro` mostra o tipo do erro e o `rid` (ou "Banco desatualizado") em vez de esconder tudo.
+
 ## Decisões
 | Ponto | Decisão | Por quê |
 |---|---|---|

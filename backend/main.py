@@ -2,10 +2,11 @@ import os, re, time, logging, uuid
 from typing import Optional
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import jwt
 from sqlalchemy import text
 
-from app.core.logging import setup_logging
+from app.core.logging import rid_atual, setup_logging
 
 setup_logging()   # antes dos imports do app: todo logger.info passa a aparecer
 
@@ -52,13 +53,19 @@ async def log_requests(request: Request, call_next):
         return await call_next(request)          # preflight/healthcheck: só ruído
     rid = request.headers.get("x-request-id", "")
     rid = rid if _RID_OK.match(rid) else uuid.uuid4().hex[:8]
+    rid_atual.set(rid)                           # os streams SSE citam o rid na mensagem de erro
     logger.info("→ %s %s rid=%s", request.method, request.url.path, rid)
     t0 = time.perf_counter()
     try:
         response = await call_next(request)
     except Exception:
+        # Responder AQUI (dentro do CORSMiddleware): se a exceção subisse, o 500 sairia
+        # sem header CORS e o navegador mostraria "Network Error". Sem trace nem SQL no corpo.
         logger.exception("✗ %s %s rid=%s", request.method, request.url.path, rid)
-        raise
+        return JSONResponse(
+            status_code=500, headers={"X-Request-ID": rid},
+            content={"detail": f"Erro interno no servidor. Código para o suporte: rid={rid}", "rid": rid},
+        )
     # Em SSE isto marca o início do stream; o fim é logado pelo próprio sync
     logger.info("← %s %s %s %dms rid=%s", response.status_code, request.method,
                 request.url.path, (time.perf_counter() - t0) * 1000, rid)

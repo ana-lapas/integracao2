@@ -122,3 +122,19 @@ def test_ignorar_e_restaurar(logado, erro, status):
     for nome, rota in (("ignorar_payment", "ignorar"), ("restaurar_payment", "restaurar")):
         with patch.object(api, nome, side_effect=erro):
             assert logado.post(f"{BASE}/payments/{UID}/{rota}").status_code == status
+
+
+@pytest.mark.parametrize("metodo,rota", [("GET", "/baixas"), ("POST", "/baixas/processar"), ("POST", "/baixas/tentar-de-novo")])
+def test_baixas_com_banco_desatualizado_dao_503_legivel(logado, metodo, rota):
+    """Migração pendente: 503 com a instrução, nunca UndefinedColumn → 500 ("Network Error" no front)."""
+    with patch.object(api.fila_baixas, "schema_pronto", return_value=False), \
+         patch.object(api.baixas, "resumo") as resumo, patch.object(api.baixas, "processar_fila") as fila:
+        r = logado.request(metodo, BASE + rota)
+    assert r.status_code == 503 and r.json()["detail"] == api.fila_baixas.MSG_SCHEMA
+    resumo.assert_not_called(); fila.assert_not_called()
+
+
+def test_resumo_das_baixas_com_banco_em_dia(logado):
+    with patch.object(api.fila_baixas, "schema_pronto", return_value=True), \
+         patch.object(api.baixas, "resumo", return_value={"feitas": 2}):
+        assert logado.get(f"{BASE}/baixas").json() == {"feitas": 2}

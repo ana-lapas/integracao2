@@ -88,17 +88,24 @@ def montar_params(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def recalcular_batches(chaves: set[tuple[str, int]]) -> int:
-    """Refaz os agregados das parcelas tocadas, a partir de TODAS as transações delas."""
+def recalcular_batches(chaves: set[tuple[str, int]], session=None) -> int:
+    """Refaz os agregados das parcelas tocadas, a partir de TODAS as transações delas.
+
+    Com `session`, roda dentro da transação de quem chamou (a página) e NÃO faz commit:
+    transações e parcelas da página entram juntas ou nenhuma entra.
+    """
     if not chaves:
         return 0
-    batches = list({b for b, _ in chaves})
-    with SessionLocal() as s:
-        rows = s.execute(text("""
-            SELECT batch_uid::text AS batch_uid, installment, batch_number, payment_uid::text AS payment_uid,
-                   payment_code, order_number, event, status, amount, date, withdrawal_code, withdrawal_date
-            FROM public.eskolare_transactions WHERE batch_uid = ANY(CAST(:b AS uuid[]))
-        """), {"b": batches}).mappings().all()
+    if session is None:
+        with SessionLocal() as s:
+            n = recalcular_batches(chaves, s)
+            s.commit()
+        return n
+    rows = session.execute(text("""
+        SELECT batch_uid::text AS batch_uid, installment, batch_number, payment_uid::text AS payment_uid,
+               payment_code, order_number, event, status, amount, date, withdrawal_code, withdrawal_date
+        FROM public.eskolare_transactions WHERE batch_uid = ANY(CAST(:b AS uuid[]))
+    """), {"b": list({b for b, _ in chaves})}).mappings().all()
     grupos: dict[tuple[str, int], list[dict]] = defaultdict(list)
     for r in rows:
         grupos[(r["batch_uid"], r["installment"])].append(dict(r))
@@ -114,11 +121,29 @@ def recalcular_batches(chaves: set[tuple[str, int]]) -> int:
                        "tem_chargeback": p.tem_chargeback, "gross": p.gross, "commission": p.commission,
                        "anticipation": p.anticipation, "net": p.net, "data_liquidacao": p.data_liquidacao,
                        "withdrawal_code": p.withdrawal_code, "data_saque": p.data_saque})
-    with SessionLocal() as s:   # 1 transação por página (CLAUDE.md)
-        if params:
-            s.execute(_UPSERT_BATCH, params)
-        s.commit()
+    if params:
+        session.execute(_UPSERT_BATCH, params)
     return len(params)
+
+
+def _gravar_pagina(validos: list[dict]) -> tuple[int, int, int]:
+    """Transações + parcelas da página numa transação só (CLAUDE.md). Retorna (gravadas, erros, parcelas).
+
+    Se a página falhar, nada dela fica gravado (rollback) e ela é refeita linha a linha
+    para isolar o registro ruim (gravar_lote); as parcelas são recalculadas depois.
+    """
+    chaves = {(p["batch_uid"], p["installment"]) for p in validos if p["batch_uid"]}
+    try:
+        with SessionLocal() as s:
+            if validos:
+                s.execute(_UPSERT, validos)
+            parcelas = recalcular_batches(chaves, s)   # vê as linhas acima: mesma transação
+            s.commit()
+        return len(validos), 0, parcelas
+    except Exception:
+        logger.exception("[sync_tx] página de %d transações falhou (rollback); refazendo linha a linha", len(validos))
+    ok, erros = gravar_lote(_UPSERT, validos, entidade="transaction", session_factory=SessionLocal, log_erro_fn=_log_erro)
+    return ok, erros, recalcular_batches(chaves)
 
 
 def compute_watermark() -> datetime:
@@ -145,6 +170,8 @@ def _gravar_watermark() -> None:
 
 def _sync_eventos() -> Iterator[dict]:
     """starting → started → progress (por página) → done. Exceções fatais sobem."""
+    if not fila.schema_pronto():   # antes de baixar ~6 mil registros que não teriam onde gravar
+        raise fila.SchemaDesatualizadoError(fila.MSG_SCHEMA)
     t0 = time.time()
     stats = {"total": 0, "inseridos": 0, "erros": 0, "parcelas": 0}
     desde = compute_watermark()
@@ -159,10 +186,12 @@ def _sync_eventos() -> Iterator[dict]:
                 yield {"status": "started", "total_estimado": total}
             raws = data.get("results", [])
             validos = [p for p in map(montar_params, raws) if p]
-            ok, erros = gravar_lote(_UPSERT, validos, entidade="transaction", session_factory=SessionLocal, log_erro_fn=_log_erro)
+            ok, erros, parcelas = _gravar_pagina(validos)
             stats["total"] += len(raws); stats["inseridos"] += ok; stats["erros"] += erros + len(raws) - len(validos)
-            stats["parcelas"] += recalcular_batches({(p["batch_uid"], p["installment"]) for p in validos if p["batch_uid"]})
+            stats["parcelas"] += parcelas
             pagina += 1
+            logger.info("[sync_tx] página %d: %d/%s transações, %d gravadas, %d parcelas",
+                        pagina, stats["total"], total, ok, parcelas)
             yield {"status": "progress", "page": pagina, "total_so_far": stats["total"], "total_estimado": total,
                    "inseridos": stats["inseridos"], "erros": stats["erros"]}
             url, params = data.get("next"), None   # seguir `next` até null (nunca calcular por count)

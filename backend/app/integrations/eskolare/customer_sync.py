@@ -13,8 +13,10 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from psycopg.errors import UndefinedColumn, UndefinedTable
 from sqlalchemy import text
 
+from app.core.logging import rid_atual
 from app.database import SessionLocal
 from .client import EskolareClient
 from .customers import upsert_customers
@@ -129,12 +131,21 @@ def _sse(evento: dict) -> str:
 
 
 def mensagem_erro(exc: Exception) -> str:
-    """Mensagem segura para o cliente (sem stack trace nem detalhes internos)."""
+    """Mensagem segura para o cliente: diz O QUE falhou e o rid do log, sem trace, SQL nem valores."""
     if isinstance(exc, EskolareAuthError):
         return "Token da Eskolare recusado. Verifique a configuração do backend."
     if isinstance(exc, EskolareError):
         return str(exc)
-    return "Erro interno no sync. Consulte os logs do servidor."
+    if getattr(exc, "mensagem_publica", None):   # exceção que já traz texto seguro (ex.: banco desatualizado)
+        return exc.mensagem_publica
+    causa = getattr(exc, "orig", None)   # erro do driver por trás do SQLAlchemy
+    if isinstance(causa, (UndefinedColumn, UndefinedTable)):
+        # Só o nome da coluna/tabela (diag.message_primary), nunca o SQL
+        return (f"Banco desatualizado ({causa.diag.message_primary}). "
+                "Rode a migração mais recente de backend/migrations no Supabase.")
+    rid = rid_atual.get()
+    sufixo = f" Código para o suporte: rid={rid}" if rid else " Consulte os logs do servidor."
+    return f"Erro interno no sync ({type(exc).__name__}).{sufixo}"
 
 
 # --- checkpoint -------------------------------------------------------------

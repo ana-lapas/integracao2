@@ -80,6 +80,7 @@ function Baixas() {
     queryKey: [CONTA_AZUL_STATUS_KEY, 'baixas'],
     queryFn: async () => (await api.get<ResumoBaixas>('/api/v1/conta-azul/baixas')).data,
     refetchInterval: 60_000,   // o servidor processa a fila a cada minuto
+    retry: 1,                  // erro de configuração (ex.: migração pendente) não se resolve repetindo
   });
   const acao = useMutation<unknown, Error, 'processar' | 'tentar-de-novo'>({
     mutationFn: (rota) => api.post(`/api/v1/conta-azul/baixas/${rota}`),
@@ -90,6 +91,8 @@ function Baixas() {
     onError: (e) => toast.error(mensagemErro(e)),
   });
   const b = r.data;
+  // Erro só no painel das baixas: o resto do card (envio, status) segue funcionando
+  if (r.isError && !b) return <p role="alert" className={ui.erro}>Baixas: {mensagemErro(r.error)}</p>;
   if (!b) return null;
   const alerta = b.falhas + b.verificar > 0;
   const numeros: [string, number, string][] = [
