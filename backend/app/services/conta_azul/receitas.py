@@ -262,11 +262,12 @@ def _somar_meses(d: date, meses: int) -> date:
 
 
 def montar_parcelas(valor: Decimal, installments: int | None, installment_amount: Decimal | None,
-                    data_base: date) -> list[dict]:
+                    data_base: date, liquidacoes: list | None = None) -> list[dict]:
     """RN-05: N parcelas cuja soma é exatamente `valor` (bruto, sem descontar a taxa da plataforma).
 
     Parcelas 1..N−1 = installment_amount; a última absorve a diferença de centavos.
-    Sem installment_amount → divide igualmente. Vencimento i = data_base + (i−1) meses.
+    Sem installment_amount → divide igualmente. Vencimento i = data de liquidação da parcela i na
+    Eskolare (`liquidacoes`, quando há transação para todas), senão data_base + (i−1) meses.
     """
     valor = Decimal(valor).quantize(CENTAVO, ROUND_HALF_UP)
     n = max(int(installments or 1), 1)
@@ -278,7 +279,8 @@ def montar_parcelas(valor: Decimal, installments: int | None, installment_amount
     for i in range(1, n + 1):
         v = base if i < n else valor - base * (n - 1)
         parcelas.append({"numero": i, "total_parcelas": n,
-                         "vencimento": _somar_meses(data_base, i - 1), "valor": v})
+                         "vencimento": data_local(liquidacoes[i - 1]) if liquidacoes else _somar_meses(data_base, i - 1),
+                         "valor": v})
     return parcelas
 
 
@@ -376,19 +378,23 @@ def listar_parcelas_evento(evento_id: str) -> list[dict]:
     return sorted(_itens(resp.json()), key=lambda p: (p.get("indice") or 0, str(p.get("data_vencimento") or "")))
 
 
-def recuperar_receita(referencia: str, order_number: str, parcelas: list[dict]) -> tuple[str, list[str]] | None:
+def recuperar_receita(referencia: str, order_number: str, parcelas: list[dict],
+                      outro_vencimento: date | None = None) -> tuple[str, list[str]] | None:
     """RN-10: procura uma receita já criada por uma tentativa anterior. (evento_id, [parcela_ids]) ou None.
 
     O CA IGNORA em silêncio o filtro `referencia_externa` (verificado em 2026-12-10). Por isso
     busca pelo nº do pedido (está na descrição de cada parcela) no 1º vencimento e confere
     `evento.codigo_referencia` de cada candidata.
+
+    `outro_vencimento`: o 1º vencimento pela outra regra (RN-05). A tentativa anterior pode ter
+    usado a data da compra e esta a da liquidação (as transações chegaram no meio): busca nas duas.
     """
     if dry_run():
         return None
-    venc = parcelas[0]["vencimento"].isoformat()
+    datas = sorted({parcelas[0]["vencimento"], outro_vencimento or parcelas[0]["vencimento"]})
     resp = _request("GET", f"{EVENTOS}/contas-a-receber/buscar", servico="recuperar_receita",
-                    params={"pagina": 1, "tamanho_pagina": 50, "data_vencimento_de": venc,
-                            "data_vencimento_ate": venc, "descricao": order_number})
+                    params={"pagina": 1, "tamanho_pagina": 50, "data_vencimento_de": datas[0].isoformat(),
+                            "data_vencimento_ate": datas[-1].isoformat(), "descricao": order_number})
     for item in _itens(resp.json()):
         evento = _request("GET", f"{EVENTOS}/parcelas/{item['id']}", servico="recuperar_receita").json().get("evento") or {}
         if evento.get("codigo_referencia") != referencia:

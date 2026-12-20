@@ -1,0 +1,60 @@
+# Integração Eskolare → Conta Azul: entradas e baixas
+
+Regras de negócio numeradas (RN-01 a RN-15): `backend/app/services/conta_azul/__init__.py`.
+Spec de origem: `SPEC_ESKOLARE_TRANSACTIONS.md` (com as correções abaixo, vindas dos dados reais).
+
+## Fluxo
+```
+Eskolare ──(pedidos/pagamentos)──▶ banco ──(entradas em aberto)──▶ Conta Azul
+Eskolare ──(transações)──────────▶ banco ──(fila de baixas: worker)──▶ Conta Azul (baixa)
+```
+1. **Sincronizar Eskolare** (Dashboard, passo 1): clientes → pedidos → pagamentos → **transações** → produtos.
+2. **Enviar para Conta Azul** (passo 3): cria 1 receita por pagamento, com N parcelas **em aberto** (RN-02/03).
+   Vencimento de cada parcela = data de liquidação na Eskolare, quando as transações já existem (RN-05).
+3. **Baixa automática**: quando a Eskolare **saca** uma parcela (status `withdrawn`/`completed`), ela entra na
+   fila e o worker dá a baixa no CA. Status `available` NÃO baixa: o dinheiro ainda está na conta da Eskolare.
+
+## Transações (o que a API realmente devolve)
+- `GET financial/transactions/?date_updated_after=…` — seguir `next` até `null`.
+- **1 batch = 1 pagamento** (não 1 parcela): cada transação traz o seu `installment`. Uma compra em 12x é
+  1 batch com 24 transações (venda + comissão por parcela), e cada parcela é sacada num mês diferente.
+- Eventos vistos: `sale`, `commission-payable`, `anticipation-cost`, `chargeback`, `withdrawal` (sem batch).
+  Não há `commission-receivable` nesta escola.
+- Status vistos: `pending`, `available`, `withdrawn`. `cleared` é ignorado (vale o `status`).
+- Data do saque: `withdrawal.date_completed`.
+- **Nunca gravados**: `funding_instrument` (cartão), dados bancários do saque e `deposit_receipt` (link assinado).
+
+## Tabelas (`backend/migrations/2026-12-19_transacoes.sql`)
+| Tabela | Linha | Quem escreve |
+|---|---|---|
+| `eskolare_transactions` | 1 por `transaction.uid` | sync (`integrations/eskolare/transactions.py`) |
+| `eskolare_batches` | 1 por **batch + parcela** | sync (valores/status) e worker (`conta_azul_*`, `status_envio`) |
+| `outbox_jobs` | 1 por baixa (`dedup_key = baixa:{ambiente}:{batch}:{parcela}`) | `services/baixas/fila.py` e worker |
+
+`eskolare_orders`/`eskolare_payments` não mudam. A parcela do CA vem de `eskolare_orders.conta_azul_parcelas`
+(mesmo **pagamento** e `numero == installment`).
+
+## Decisões
+| Ponto | Decisão | Por quê |
+|---|---|---|
+| Valores da baixa | `valor_bruto` = valor da parcela no CA; `taxa` = comissão + antecipação | Testado na conta de teste: a parcela fica **Quitada** e o CA calcula o líquido. Com "líquido e taxa 0" ficava "Recebido parcial" |
+| Data da baixa | `withdrawal.date_completed`; sem ela, data de liquidação | Data de caixa. Nunca `auth_date`/`due_date` |
+| Estorno antes da baixa | Ignorado | Nada a fazer no CA |
+| Chargeback / estorno depois da baixa | "Verificar no CA" + alerta | Estorno automático no CA não validado (§12.4) |
+| Baixa feita à mão no CA | Respeitada: o worker só grava o id | Consulta a parcela antes de todo POST |
+
+## Worker (`services/baixas/worker.py`)
+- Roda a cada 60 s dentro do FastAPI (`BAIXAS_WORKER=off` desliga) e pelo botão "Processar agora".
+- Claim com `FOR UPDATE SKIP LOCKED`; job preso em RUNNING > 10 min volta à fila.
+- Antes do POST: `GET .../parcelas/{id}/baixa`. Se já existe, só grava o id (crash depois do 200, ou baixa manual).
+- 4xx → FAILED (sem nova tentativa). 5xx/timeout/rede → 60 s, 5 min, 30 min, 2 h, 6 h…, até 8; depois FAILED.
+- Sem conexão com o CA: reagenda sem gastar tentativa. Em `CONTA_AZUL_DRY_RUN=true` não processa.
+- Falhas e "verificar" aparecem no Dashboard (painel "Baixas automáticas") e no log CRITICAL.
+
+## Teste × produção
+Baixas e jobs guardam o ambiente. `migrations/virada_producao.sql` também limpa as baixas e os jobs da conta de teste.
+
+## Verificação feita (2026-12-19)
+- 5.895 transações reais num banco descartável: 2.717 parcelas, 0 dado sensível, 2º sync sem duplicar.
+- 219 baixas simuladas (CA falso), 0 com taxa incoerente; 2ª passada do worker sem novas baixas; 12 chargebacks em "verificar".
+- Conta de teste do CA: baixa com bruto + taxa → Quitado, líquido correto.

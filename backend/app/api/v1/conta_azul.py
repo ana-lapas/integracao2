@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.api.v1.erros_ca import erros_ca as _erros_ca, mensagem_ca as _mensagem_ca
 from app.core.security import require_auth
+from app.services.baixas import worker as baixas
 from app.services.conta_azul import auth, configuracoes, contatos
 from app.services.conta_azul.receitas import ContaAzulApiError
 from app.services.conta_azul.settings import get_settings
@@ -181,6 +182,25 @@ def escolhas():
     A escolha usa as rotas que já existem: /sync/bulk (criar) e /payments/{uid}/ignorar (não criar).
     """
     return listar_escolhas()
+
+
+# --- baixas (RN-02: só parcela sacada) ------------------------------------------------------
+@router.get("/baixas", dependencies=[Depends(require_auth)])
+def resumo_baixas():
+    """Contagens das baixas para o Dashboard (só banco)."""
+    return baixas.resumo()
+
+
+@router.post("/baixas/processar", dependencies=[Depends(require_auth)])
+def processar_baixas():
+    """Processa agora a fila (o laço do servidor já faz isso a cada minuto)."""
+    return baixas.processar_fila()
+
+
+@router.post("/baixas/tentar-de-novo", dependencies=[Depends(require_auth)])
+def tentar_baixas_de_novo():
+    """Falhas definitivas voltam para a fila (depois de corrigir a causa)."""
+    return {"na_fila": baixas.tentar_falhas_de_novo()}
 
 
 @router.post("/payments/{uid}/ignorar", dependencies=[Depends(require_auth)])

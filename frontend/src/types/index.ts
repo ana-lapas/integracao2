@@ -58,6 +58,8 @@ export interface EskolarePayment {
   payment_method: { code?: string; name?: string; group?: string; brand?: { name?: string } } | null;
   customer_name: string | null;   // do pedido
   status_envio: SyncStatus | null; mensagem_erro: string | null; sincronizado_em: string | null;
+  /** RN-02/RN-14: baixas por parcela, quando a Eskolare saca. null = transações ainda não sincronizadas */
+  baixas: { total: number; feitas: number; falhas: number } | null;
 }
 
 /** Resposta de GET /api/v1/eskolare/payments */
@@ -169,6 +171,16 @@ export interface ContaAzulStatus {
   verificar_manual: number;
   aguardando_identidade: number;   // pedidos parados até confirmar a identidade do cliente
   aguardando_escolha: number;      // RN-13: pedidos com vários pagamentos, à espera da escolha
+}
+
+/** GET /api/v1/conta-azul/baixas */
+export interface ResumoBaixas {
+  aguardando_saque: number;    // parcela ainda não sacada pela Eskolare
+  aguardando_entrada: number;  // sacada, mas a entrada ainda não foi enviada ao CA
+  na_fila: number; feitas: number;
+  falhas: number;              // falha definitiva: corrigir e "Tentar de novo"
+  verificar: number;           // chargeback, estorno ou inconsistência (RN-15)
+  ultimo_sync: string | null; fila_atrasada: number;
 }
 
 /** GET /api/v1/conta-azul/escolhas */

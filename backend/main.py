@@ -9,13 +9,29 @@ from app.core.logging import setup_logging
 
 setup_logging()   # antes dos imports do app: todo logger.info passa a aparecer
 
+from contextlib import asynccontextmanager  # noqa: E402
+
 from app.api.v1.conta_azul import router as conta_azul_router  # noqa: E402
 from app.api.v1.eskolare import router as eskolare_router  # noqa: E402
 from app.api.v1.identidades import router as identidades_router  # noqa: E402
 from app.core.security import require_auth  # noqa: E402
 
 logger = logging.getLogger("api")
-app = FastAPI(title="Conciliação API")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Laço da fila de baixas (a cada minuto). BAIXAS_WORKER=off desliga (ex.: réplicas extras)."""
+    laco = None
+    if os.getenv("BAIXAS_WORKER", "on").lower() != "off":
+        from app.services.baixas.worker import iniciar_laco
+        laco = iniciar_laco()
+    yield
+    if laco:
+        laco.parar.set()
+
+
+app = FastAPI(title="Conciliação API", lifespan=lifespan)
 
 app.include_router(eskolare_router)
 app.include_router(conta_azul_router)

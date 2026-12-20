@@ -9,10 +9,13 @@ RN-01  O que pode ser enviado
     Pedidos faturados ou entregues (`invoiced`, `delivered`), criados a partir da data de corte
     (CONTA_AZUL_DATA_CORTE). O envio pela tela respeita a mesma regra.
 
-RN-02  Só criar a entrada, NUNCA dar baixa
-    As entradas nascem em aberto: à vista = 1; cartão parcelado = 1 por mês. Vale para Pix,
-    boleto e cartão, em todas as telas. Motivo: a plataforma desconta uma taxa em cada parcela,
-    o valor recebido difere do lançado, e a baixa é feita à mão na tela do Conta Azul.
+RN-02  Entrada em aberto ao enviar; baixa SÓ quando o dinheiro cai na conta da escola
+    O envio de pedidos/pagamentos só cria as entradas: à vista = 1; cartão parcelado = 1 por mês.
+    A baixa é feita depois, pelo worker (services/baixas), parcela a parcela, quando a Eskolare
+    SACA aquela parcela (status withdrawn/completed; nunca available, que ainda está na conta
+    da Eskolare). Valores: valor_bruto = valor da parcela no CA e taxa = comissão + custo de
+    antecipação; o CA calcula o líquido e a parcela fica QUITADA (com "líquido e taxa 0" ela
+    ficaria "Recebido parcial"). Data = data do saque. Baixa feita à mão no CA é respeitada.
 
 RN-03  Uma receita por pagamento autorizado
     Pedido com 2 pagamentos gera 2 receitas, cada uma com as suas parcelas e o valor bruto do
@@ -25,7 +28,8 @@ RN-04  Pedido sem pagamento autorizado (cancelado ou reembolsado)
 
 RN-05  Parcelas
     A soma é sempre igual ao valor do pagamento: a última absorve a diferença de centavos.
-    1º vencimento na data da autorização; os demais, mês a mês (dia 31 → último dia do mês).
+    Vencimento = data em que a Eskolare liquida cada parcela (transações), quando já existem para
+    todas; senão, 1º na data da autorização e os demais mês a mês (dia 31 → último dia do mês).
 
 RN-06  Categoria (rateio)
     O valor inteiro vai para a categoria do ITEM MAIS CARO do pedido, conforme a tela Produtos.
@@ -62,4 +66,14 @@ RN-13  Mais de um pagamento autorizado: o usuário escolhe
     envio geral (Dashboard). O usuário decide, por pagamento: criar a entrada, não criar (vira
     IGNORADO, RN-09) ou decidir depois. Vale também para o pagamento que chega após o envio do
     pedido. Exceção: pedido já enviado pelo total (RN-04), que cobre qualquer pagamento.
+
+RN-14  Transações da Eskolare (fonte do dinheiro)
+    O batch da Eskolare é o pagamento inteiro; a unidade de baixa é batch + parcela
+    (`installment`). Status da parcela: REVERTED > WITHDRAWN > COMPLETED > AVAILABLE > PENDING,
+    sempre pelo `status` (nunca `cleared`). Cartão, conta bancária e comprovante do saque
+    nunca são gravados.
+
+RN-15  Estorno e chargeback
+    Estornada antes da baixa: ignorada. Chargeback, ou estorno depois da baixa: nada é feito no
+    CA automaticamente; a parcela fica "Verificar no CA" e o Dashboard avisa.
 """

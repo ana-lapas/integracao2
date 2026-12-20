@@ -16,6 +16,7 @@ from app.integrations.eskolare.order_sync import sync_orders, sync_orders_stream
 from app.integrations.eskolare.orders import listar_orders
 from app.integrations.eskolare.payment_sync import sync_payments, sync_payments_stream
 from app.integrations.eskolare.payments import listar_payments
+from app.integrations.eskolare.transactions import sync_transactions, sync_transactions_stream
 from app.integrations.eskolare.products import (
     ProdutoNaoEncontradoError, listar_products, mapear_product, sync_products,
 )
@@ -128,6 +129,22 @@ def sync_payments_endpoint():
 def sync_payments_stream_endpoint():
     """SSE: eventos starting/started/progress/done/error (ver SPEC_PAYMENTS.md)."""
     return StreamingResponse(sync_payments_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+# --- transações financeiras (saques → baixa no Conta Azul, RN-14) ---------------------
+@router.post("/sync/transactions")
+def sync_transactions_endpoint():
+    """Sync bloqueante (cron/CLI). Retorna stats finais."""
+    try:
+        return sync_transactions()
+    except Exception as e:
+        raise HTTPException(500, mensagem_erro(e)) from e
+
+
+@router.post("/sync/transactions/stream")
+def sync_transactions_stream_endpoint():
+    """SSE: starting/started/progress/done/error. No fim, as parcelas sacadas vão para a fila de baixa."""
+    return StreamingResponse(sync_transactions_stream(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 # --- products (mapeamento para categorias do Conta Azul) -----------------------------

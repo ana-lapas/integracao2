@@ -95,12 +95,10 @@ Ao clicar "Sincronizar Conta Azul" no Dashboard:
 - O usuário escolhe por payment em `EscolherPagamentos` (Dashboard e ícone Enviar de Pedidos): criar (`/sync/bulk`), não criar (`/payments/{uid}/ignorar`) ou decidir depois.
 - `GET /conta-azul/escolhas` (JWT): pedidos à espera, com os seus payments.
 
-### Baixa — não existe no sistema
-- Vale para Pix, boleto e cartão, à vista ou parcelado, em todas as telas. `receitas.py` não tem função de baixa e um teste garante isso.
-- O payment vira `ENVIADO` na **mesma transação** que grava os ids da entrada; se a criação falhar, recebe o `ERRO` e o motivo da order.
-- Order sem payment autorizado (cancelado/reembolsado): 1 entrada com `orders.total` e `payment_uid` nulo. Payment autorizado depois já está coberto por ela (`_conciliar_tardios`).
-- Entradas com vencimento passado aparecem como "Atrasado" no CA até a baixa manual.
-- `eskolare_payments.conta_azul_baixa_id` ficou sem uso.
+### Baixa — automática quando a parcela é sacada (RN-02, RN-14, RN-15)
+- Não acontece no envio de entradas. Vem das transações da Eskolare: ver `docs/INTEGRACAO-ESKOLARE.md`.
+- O payment vira `ENVIADO` quando a **entrada** é criada; a baixa de cada parcela fica em `eskolare_batches`.
+- `eskolare_payments.conta_azul_baixa_id` segue sem uso (legado).
 
 ### Máquina de estados (`status_envio`, default `PENDENTE_ENVIO`)
 `PENDENTE_ENVIO` → `ENVIANDO` → `ENVIADO` | `ERRO` | `VERIFICAR_MANUAL`

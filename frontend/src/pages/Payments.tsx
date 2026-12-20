@@ -11,7 +11,7 @@ import { FaixaKpis } from '../components/FaixaKpis';
 import { IdentidadeModal } from '../components/IdentidadeModal';
 import { StatusBadge } from '../components/OrderDetails';
 import { PaymentDetails } from '../components/PaymentDetails';
-import { Cabecalho, Chip, EnvioBadge, Paginacao, Tabela } from '../components/ui';
+import { Badge, Cabecalho, Chip, EnvioBadge, Paginacao, Tabela } from '../components/ui';
 import { useEnvioContaAzul } from '../hooks/useEnvioContaAzul';
 import { useSyncPagamentos } from '../hooks/useSyncEskolare';
 import { mensagemErro } from '../lib/apiError';
@@ -23,6 +23,13 @@ import { PAYMENT_STATUS, fmtParcelas, paymentStatusLabel, paymentStatusTom } fro
 import type { EskolarePayment, PaymentsPage as PaymentsResponse } from '../types';
 
 const PAGE_SIZE = 50;
+
+/** RN-02: parcelas baixadas (quando a Eskolare saca) sobre o total do pagamento. */
+function BaixaBadge({ b }: { b: EskolarePayment['baixas'] }) {
+  if (!b?.total) return <span className="text-slate-400" title="Sem transações da Eskolare ainda">—</span>;
+  if (b.falhas) return <Badge tom="vermelho" title="Falha ou para verificar no Conta Azul">{b.feitas}/{b.total} · revisar</Badge>;
+  return <Badge tom={b.feitas === b.total ? 'verde' : b.feitas ? 'azul' : 'cinza'} title="Parcelas baixadas">{b.feitas}/{b.total}</Badge>;
+}
 
 interface Filtros { status: string[]; orderNumber: string; search: string; dateFrom: string; dateTo: string; ignorados: boolean; }
 const FILTROS_VAZIOS: Filtros = { status: [], orderNumber: '', search: '', dateFrom: '', dateTo: '', ignorados: false };
@@ -103,7 +110,7 @@ export function PaymentsPage() {
                   <th className={ui.th}>Código</th><th className={ui.th}>Cliente</th><th className={ui.th}>Tipo</th>
                   <th className={ui.th}>Pedido</th><th className={ui.th}>Status</th><th className={ui.th}>Forma</th>
                   <th className={ui.th}>Parcelas</th><th className={`${ui.th} text-right!`}>Total</th><th className={ui.th}>Pago em</th>
-                  <th className={ui.th}>Envio ao CA</th><th className={`${ui.th} text-right!`}>Ações</th>
+                  <th className={ui.th}>Envio ao CA</th><th className={ui.th}>Baixa</th><th className={`${ui.th} text-right!`}>Ações</th>
                 </tr>
               </thead>
               <tbody>
@@ -123,6 +130,7 @@ export function PaymentsPage() {
                     <td className={`${ui.td} ${ui.num} text-right`}>{fmtBRL(p.amount)}</td>
                     <td className={`${ui.td} ${ui.num}`} title={fmtData(p.date_paid)}>{fmtDataCurta(p.date_paid)}</td>
                     <td className={ui.td}><EnvioBadge status={p.status_envio} title={p.mensagem_erro ?? undefined} /></td>
+                    <td className={ui.td}><BaixaBadge b={p.baixas} /></td>
                     <td className={ui.td}>
                       <AcoesLinha onDetalhes={() => setAberto(p)} onEditar={() => setEditando(id)} envio={{
                         acoes, ocupado: envio.ocupado,
@@ -134,7 +142,7 @@ export function PaymentsPage() {
                   </tr>
                 ))}
                 {linhas.length === 0 && (
-                  <tr><td className={ui.td} colSpan={12}>
+                  <tr><td className={ui.td} colSpan={13}>
                     {resumo?.total ? 'Nenhum pagamento com esses filtros. Use “Limpar filtros” para ver todos.' : 'Ainda não há pagamentos. Clique em “Sincronizar Eskolare” para trazê-los.'}
                   </td></tr>
                 )}

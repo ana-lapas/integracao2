@@ -154,7 +154,10 @@ _COLUNAS_LISTA = """
     date_paid, due_date, late_payment_due_date, date_created, date_updated,
     payment_method, status_envio, mensagem_erro, sincronizado_em,
     (SELECT o.customer_name FROM public.eskolare_orders o
-     WHERE o.eskolare_uid = eskolare_payments.order_uid) AS customer_name
+     WHERE o.eskolare_uid = eskolare_payments.order_uid) AS customer_name,
+    (SELECT jsonb_build_object('total', COUNT(*), 'feitas', COUNT(*) FILTER (WHERE b.status_envio = 'ENVIADO'),
+                               'falhas', COUNT(*) FILTER (WHERE b.status_envio IN ('ERRO', 'VERIFICAR_MANUAL')))
+     FROM public.eskolare_batches b WHERE b.payment_uid = eskolare_payments.eskolare_uid) AS baixas
 """
 
 

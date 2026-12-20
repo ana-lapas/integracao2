@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Check, CircleCheck, CircleX, CreditCard, Database, Fingerprint, ReceiptText, Tags, Users } from 'lucide-react';
@@ -10,9 +11,11 @@ import { Botao, Progresso, SeloSistema } from './ui';
 import { CONTA_AZUL_STATUS_KEY, SYNC_CONTA_AZUL_ENDPOINT, useContaAzulStatus, useDestinoEnvio } from '../hooks/useContaAzulStatus';
 import { useBaixarTudo } from '../hooks/useSyncEskolare';
 import { useSyncStreamMutation } from '../hooks/useSyncStreamMutation';
+import { api } from '../lib/api';
 import { mensagemErro } from '../lib/apiError';
 import { avisarEnvio, plural } from '../lib/envioResultado';
 import { ui } from '../lib/estilos';
+import type { ResumoBaixas } from '../types';
 import type { Sistema } from '../lib/sistemas';
 
 const REVISAR = [
@@ -58,7 +61,7 @@ function Baixar() {
   });
   return (
     <>
-      <p className={ui.texto}>Atualiza clientes, pedidos, pagamentos e produtos, nessa ordem. Nada é enviado ao Conta Azul.</p>
+      <p className={ui.texto}>Atualiza clientes, pedidos, pagamentos, transações e produtos, nessa ordem. Nada é enviado ao Conta Azul.</p>
       <div className="mt-auto flex flex-col items-start gap-3">
         {mutation.isPending && <Progresso progress={progress} rotulo={`Etapa ${etapa + 1} de ${etapas.length}: sincronizando ${etapas[etapa].toLowerCase()} da Eskolare…`} />}
         {mutation.isSuccess && <span className="inline-flex items-center gap-1 text-sm text-emerald-700"><Check size={16} aria-hidden />Dados atualizados</span>}
@@ -66,6 +69,56 @@ function Baixar() {
         <BotaoBaixar pendente={mutation.isPending} fazendo="Sincronizando dados da Eskolare…" onClick={iniciar} />
       </div>
     </>
+  );
+}
+
+/** RN-02: baixa automática quando a Eskolare saca cada parcela. Falhas e casos para revisar ficam em destaque. */
+function Baixas() {
+  const qc = useQueryClient();
+  const dryRun = useContaAzulStatus().data?.dry_run ?? false;
+  const r = useQuery({
+    queryKey: [CONTA_AZUL_STATUS_KEY, 'baixas'],
+    queryFn: async () => (await api.get<ResumoBaixas>('/api/v1/conta-azul/baixas')).data,
+    refetchInterval: 60_000,   // o servidor processa a fila a cada minuto
+  });
+  const acao = useMutation<unknown, Error, 'processar' | 'tentar-de-novo'>({
+    mutationFn: (rota) => api.post(`/api/v1/conta-azul/baixas/${rota}`),
+    onSuccess: (_, rota) => {
+      toast.success(rota === 'processar' ? 'Fila de baixas processada.' : 'Falhas de volta à fila.');
+      qc.invalidateQueries({ queryKey: [CONTA_AZUL_STATUS_KEY] });
+    },
+    onError: (e) => toast.error(mensagemErro(e)),
+  });
+  const b = r.data;
+  if (!b) return null;
+  const alerta = b.falhas + b.verificar > 0;
+  const numeros: [string, number, string][] = [
+    ['Feitas', b.feitas, ''], ['Na fila', b.na_fila, ''], ['Aguardando saque', b.aguardando_saque, ''],
+    ['Sacadas sem entrada', b.aguardando_entrada, 'Já sacadas na Eskolare; a baixa sai quando a entrada for enviada'],
+  ];
+  return (
+    <section aria-label="Baixas" className={`mb-3 rounded-lg p-3 text-sm ${alerta ? 'bg-red-50' : 'bg-white shadow-sm'}`}>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <strong className="font-semibold">Baixas automáticas</strong>
+        <Botao className="h-7! px-2.5! text-xs!" disabled={acao.isPending || dryRun} title={dryRun ? 'Em simulação a fila não é processada' : undefined}
+          onClick={() => acao.mutate('processar')}>Processar agora</Botao>
+      </div>
+      <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1 tabular-nums">
+        {numeros.map(([rotulo, n, dica]) => (
+          <div key={rotulo} title={dica || undefined} className="flex justify-between gap-2"><dt className="text-slate-500">{rotulo}</dt><dd className="m-0 font-medium">{n}</dd></div>
+        ))}
+      </dl>
+      {alerta && (
+        <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 text-red-800">
+          <span>
+            {b.falhas > 0 && <>{plural(b.falhas, 'baixa falhou', 'baixas falharam')}. </>}
+            {b.verificar > 0 && <>{plural(b.verificar, 'parcela para verificar', 'parcelas para verificar')} no Conta Azul (chargeback ou estorno). </>}
+          </span>
+          {b.falhas > 0 && <Botao className="h-7! px-2.5! text-xs!" disabled={acao.isPending} onClick={() => acao.mutate('tentar-de-novo')}>Tentar de novo</Botao>}
+        </div>
+      )}
+      {b.fila_atrasada > 0 && <p className="mt-2 mb-0 text-amber-800">{plural(b.fila_atrasada, 'baixa atrasada', 'baixas atrasadas')} na fila há mais de 15 min.</p>}
+    </section>
   );
 }
 
@@ -85,7 +138,7 @@ function Enviar() {
     const fora = (s.aguardando_identidade ? `; ${s.aguardando_identidade} sem identidade confirmada ficam de fora` : '')
       + (s.aguardando_escolha ? `; ${s.aguardando_escolha} esperando a escolha do pagamento ficam de fora` : '');
     const alvo = `TODOS os pedidos (${pendentes}${erros}${fora})`;
-    if (!window.confirm(s.dry_run ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?\n\nAs entradas são criadas em aberto. A baixa é feita por você no Conta Azul.\nPode levar vários minutos. Fechar a página pausa o envio; clicar de novo continua de onde parou.`)) return;
+    if (!window.confirm(s.dry_run ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?\n\nAs entradas são criadas em aberto. A baixa entra sozinha quando a Eskolare sacar cada parcela.\nPode levar vários minutos. Fechar a página pausa o envio; clicar de novo continua de onde parou.`)) return;
     mutation.mutate(undefined, {
       onSuccess: (d) => avisarEnvio(d, plural(d.receitas ?? 0, 'entrada', 'entradas'), d.receitas !== 1, true),
       onError: (e) => toast.error(`Falha no envio: ${e.message}`),
@@ -121,9 +174,10 @@ function Enviar() {
         </div>
       )}
       {escolhendo && <EscolherPagamentos onClose={() => setEscolhendo(false)} />}
+      <Baixas />
       {s.verificar_manual > 0 && <p className={ui.aviso}>{s.verificar_manual} para verificar manualmente no Conta Azul.</p>}
       <p className="mt-0 mb-4 text-xs text-slate-500">
-        Cria as entradas <strong>em aberto</strong>, uma por parcela. A baixa é feita por você no Conta Azul. Vale para pedidos desde {new Date(s.data_corte + 'T00:00:00').toLocaleDateString('pt-BR')}. Para escolher, use{' '}
+        Cria as entradas <strong>em aberto</strong>, uma por parcela; a baixa entra sozinha quando a Eskolare saca cada parcela. Vale para pedidos desde {new Date(s.data_corte + 'T00:00:00').toLocaleDateString('pt-BR')}. Para escolher, use{' '}
         <Link to="/payments" className={ui.link}>Pagamentos</Link>.
       </p>
       <div className="mt-auto flex flex-col items-start gap-3">

@@ -31,7 +31,7 @@ export function useEnvioContaAzul([um, varios]: readonly [string, string]) {
     const uids = linhas.flatMap(l => l.uids);
     if (uids.length > MAX_ENVIO) { toast.error(`Selecione no máximo ${MAX_ENVIO} pagamentos por envio.`); return; }
     const alvo = plural(linhas.length, um, varios);
-    if (!window.confirm(dryRun ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?\n\nAs entradas são criadas em aberto. A baixa é feita por você no Conta Azul.`)) return;
+    if (!window.confirm(dryRun ? `Simular o envio de ${alvo}? Nada será gravado no Conta Azul.` : `Enviar ${alvo} para ${destino}?\n\nAs entradas são criadas em aberto. A baixa entra sozinha quando a Eskolare sacar cada parcela.`)) return;
     envio.mutate({ payment_uids: uids, order_uids: linhas.flatMap(l => l.pedidos ?? []) }, {
       onSuccess: (d) => { marcar(linhas, false); avisarEnvio(d, alvo, linhas.length > 1); },
       onError: (e) => toast.error(`Falha no envio: ${e.message}`),

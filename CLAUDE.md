@@ -63,6 +63,7 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 - [x] Pagamentos: envio em massa/individual, ignorar/restaurar e vínculo manual de contato
 - [x] Identidades (`/identities`): união de cadastros confirmada pelo usuário
 - [x] Envio real verificado na conta de teste com dados fictícios (receita, parcelas em aberto, recuperação)
+- [x] Transações da Eskolare + baixa automática quando a parcela é sacada (`docs/INTEGRACAO-ESKOLARE.md`)
 - [ ] Envio dos pedidos reais à conta de teste e conferência
 - [ ] Virada para produção
 
@@ -94,6 +95,7 @@ backend/app/
 │ ├── auth.py # OAuth, criptografia, get_valid_access_token
 │ ├── receitas.py # criar_evento_financeiro, recuperar_receita
 │ ├── contatos.py # contato no CA a partir da identidade confirmada
+│ ├── baixas.py # POST/GET da baixa (só o worker usa)
 │ ├── sync.py # orquestrador (payments/orders -> entradas em aberto)
 │ └── test.py
 ├── api/v1/eskolare.py
@@ -108,7 +110,7 @@ backend/app/
 
 ## 4. Regras invioláveis
 
-> **Regras de negócio do envio ao Conta Azul (RN-01 a RN-13)**: fonte única em `backend/app/services/conta_azul/__init__.py`. O código cita o número em cada ponto. Mudou a regra → altere lá, procure o número e ajuste os testes.
+> **Regras de negócio do envio ao Conta Azul (RN-01 a RN-15)**: fonte única em `backend/app/services/conta_azul/__init__.py`. O código cita o número em cada ponto. Mudou a regra → altere lá, procure o número e ajuste os testes.
 
 ### Segurança
 - **NUNCA** expor `ESKOLARE_INTEGRATION_BEARER_TOKEN`, `SUPABASE_JWT_SECRET`, `CLIENT_SECRET`, `service_role` key no frontend
@@ -131,7 +133,7 @@ backend/app/
 - **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products` e `identidade_contato_ca`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
 - **Categoria no CA**: vem de `eskolare_products` (uid → título → padrão), nunca do mapeamento do Sophia.
 - **Contato no CA**: vem da identidade confirmada (`services/identidade.py` → `conta_azul/contatos.py`). Sem identidade, o pedido não é enviado. CPF recusado pelo CA: **nunca** recriar o contato sem CPF (duplicaria).
-- **Eskolare NUNCA dá baixa no CA**: o envio só cria as entradas em aberto (1 por parcela; à vista = 1). A plataforma desconta uma taxa por parcela e a baixa é feita à mão no Conta Azul. Não recriar código de baixa (há teste que impede).
+- **Baixa só quando o dinheiro cai** (RN-02/RN-14): o envio só cria as entradas em aberto. A baixa é do worker (`services/baixas`), parcela a parcela, quando a Eskolare **saca** (nunca `available`), com bruto = parcela no CA e taxa = comissão + antecipação. Nenhum outro código pode dar baixa (há teste). Fluxo completo: `docs/INTEGRACAO-ESKOLARE.md`.
 - **POST no CA nunca é repetido às cegas** (5xx/timeout → `ResultadoIncertoError`); a próxima tentativa consulta antes (`recuperar_receita`).
 - **Teste × produção**: pedidos são únicos. `conta_azul_ambiente` trava o envio a outra conta até rodar `migrations/virada_producao.sql`.
 - **Conferência de clientes** (`integrations/eskolare/conferencia.py`): só leitura, só informativa. Lê `student_responsible` e `conta_azul_contato` (esta sem `tabela()`, de propósito: só o nome). Nunca usar no sync.
@@ -165,7 +167,7 @@ backend/app/
 - **Não** chamar `nginx` direto no `entrypoint.sh` — chamar `/docker-entrypoint.sh nginx`.
 - **Não** tentar `customer_uid` no `upsert_order` — a API não retorna `uid` do customer no `List Orders`.
 - **Não** usar `student_uid`/`student_name` no MVP — o aluno está em `groups`.
-- **Não** salvar `funding_instrument` em `eskolare_payments` (PCI).
+- **Não** salvar `funding_instrument` em `eskolare_payments` nem em `eskolare_transactions` (PCI); nem dados bancários/comprovante do saque.
 - **Não** fazer 1 query de `order_uid` por payment — usar `ANY(:order_numbers)`.
 - **Não** confundir `amount` com `captured_amount`.
 - **Expandir** `installments > 1` em N parcelas no CA: 1 receita por payment autorizado (ver `SPEC_CONTA_AZUL.md`).

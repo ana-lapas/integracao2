@@ -12,6 +12,8 @@ const BASE = '/api/v1/eskolare/sync';
 export const useSyncClientes = () => useSyncStreamMutation(`${BASE}/customers/stream`, ['customers']);
 export const useSyncPedidos = () => useSyncStreamMutation(`${BASE}/orders/stream`, ['orders', 'customers', CONTA_AZUL_STATUS_KEY]);
 export const useSyncPagamentos = () => useSyncStreamMutation(`${BASE}/payments/stream`, ['payments', 'orders', CONTA_AZUL_STATUS_KEY]);
+// Transações: mostram quando cada parcela é sacada (→ baixa automática, RN-02)
+export const useSyncTransacoes = () => useSyncStreamMutation(`${BASE}/transactions/stream`, ['payments', CONTA_AZUL_STATUS_KEY]);
 export const useSyncProdutos = () => useEskolareSync<SyncProductsResult>(`${BASE}/products`, ['products']);
 
 /** Passo 1 do Dashboard: baixa tudo, em ordem (pagamentos precisam dos pedidos). Para na primeira falha. */
@@ -20,11 +22,13 @@ export function useBaixarTudo() {
   const clientes = useSyncClientes();
   const pedidos = useSyncPedidos();
   const pagamentos = useSyncPagamentos();
+  const transacoes = useSyncTransacoes();
   const produtos = useSyncProdutos();
   const etapas = [
     { nome: 'Clientes', rodar: () => clientes.mutation.mutateAsync(), progress: clientes.progress },
     { nome: 'Pedidos', rodar: () => pedidos.mutation.mutateAsync(), progress: pedidos.progress },
     { nome: 'Pagamentos', rodar: () => pagamentos.mutation.mutateAsync(), progress: pagamentos.progress },
+    { nome: 'Transações', rodar: () => transacoes.mutation.mutateAsync(), progress: transacoes.progress },
     { nome: 'Produtos', rodar: () => produtos.mutateAsync(), progress: null },
   ];
 

@@ -27,8 +27,20 @@ SET status_envio = CASE WHEN status_envio = 'IGNORADO' THEN 'IGNORADO' ELSE 'PEN
     mensagem_erro = NULL, tentativas_envio = 0, conta_azul_baixa_id = NULL, conta_azul_ambiente = NULL
 WHERE conta_azul_ambiente = 'development';
 
+-- Baixas feitas na conta de teste: a parcela de produção será outra
+CREATE TABLE public.backup_envio_teste_batches AS
+    SELECT id, eskolare_uid, installment, conta_azul_parcela_id, conta_azul_baixa_id, status_envio, mensagem_erro
+    FROM public.eskolare_batches WHERE conta_azul_ambiente = 'development';
+ALTER TABLE public.backup_envio_teste_batches ENABLE ROW LEVEL SECURITY;
+UPDATE public.eskolare_batches
+SET conta_azul_parcela_id = NULL, conta_azul_baixa_id = NULL, conta_azul_ambiente = NULL,
+    status_envio = 'PENDENTE_ENVIO', mensagem_erro = NULL
+WHERE conta_azul_ambiente = 'development';
+DELETE FROM public.outbox_jobs WHERE ambiente = 'development';
+
 COMMIT;
 
--- Conferência (esperado: 0 e 0)
-SELECT (SELECT COUNT(*) FROM public.eskolare_orders   WHERE conta_azul_ambiente = 'development') AS orders_teste,
+-- Conferência (esperado: 0, 0 e 0)
+SELECT (SELECT COUNT(*) FROM public.eskolare_batches WHERE conta_azul_ambiente = 'development') AS baixas_teste,
+        (SELECT COUNT(*) FROM public.eskolare_orders   WHERE conta_azul_ambiente = 'development') AS orders_teste,
        (SELECT COUNT(*) FROM public.eskolare_payments WHERE conta_azul_ambiente = 'development') AS payments_teste;

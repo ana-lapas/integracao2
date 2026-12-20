@@ -28,7 +28,9 @@ from sqlalchemy import text
 
 from app.database import SessionLocal, engine
 from app.integrations.eskolare.customer_sync import _sse
+from app.integrations.eskolare.transactions import vencimentos_por_liquidacao
 from app.services import identidade
+from app.services.baixas import fila as fila_baixas
 from . import categorias, contatos, receitas as ca
 from .auth import ContaAzulAuthError, _get_valid_access_token
 from .configuracoes import obter_configuracao_atual
@@ -372,11 +374,15 @@ def _enviar_order(ctx: _Ctx, order: dict, payments: list[dict], enviados: set) -
     data_base = ca.data_local(order["date_authorized"] or order["date_created"])
 
     for p in alvos:                                        # RN-03: 1 receita por payment
-        parcelas = ca.montar_parcelas(p["amount"], p["installments"], p["installment_amount"], data_base)
+        # RN-05: vence quando a Eskolare liquida cada parcela, se as transações já chegaram
+        liquidacoes = vencimentos_por_liquidacao(str(p["eskolare_uid"]), max(int(p["installments"] or 1), 1)) \
+            if p["eskolare_uid"] else None
+        parcelas = ca.montar_parcelas(p["amount"], p["installments"], p["installment_amount"], data_base, liquidacoes)
         metodo = ca.metodo_pagamento_ca(p["payment_method"])
         referencia = f"ESK-{p['code']}"
         # RN-10: houve tentativa antes, a receita pode existir no CA sem termos salvo os ids
-        achada = ca.recuperar_receita(referencia, order["order_number"], parcelas) if order.get("tentativas_envio") else None
+        achada = ca.recuperar_receita(referencia, order["order_number"], parcelas, outro_vencimento=data_base) \
+            if order.get("tentativas_envio") else None
         evento_id, parcela_ids = achada or ca.criar_evento_financeiro(
             data_competencia=data_base, valor=Decimal(p["amount"]),
             descricao=f"{desc_order} [Ref: {referencia}]", desc_parcela=desc_order,
@@ -481,6 +487,9 @@ def _sync_eventos(payment_uids: list[str] | None = None, order_uids: list[str] |
             por_order = _payments_por_order([str(o["eskolare_uid"]) for o in orders])
             plano = _planejar(ctx, orders, por_order)
             yield from _processar_plano(ctx, plano)
+            if not ctx.dry_run:   # entradas novas: as parcelas já sacadas podem ir para a baixa (RN-02)
+                ctx.stats |= fila_baixas.reavaliar_pagamentos(
+                    [str(p["eskolare_uid"]) for _, ps, _ in plano for p in ps if p.get("eskolare_uid")])
 
             final = {"total": len(plano), "inseridos": ctx.stats["receitas"], **ctx.stats, "pulados": ctx.pulados, "dry_run": ctx.dry_run, "duracao_s": round(time.time() - t0, 2)}
             logger.info("[sync_ca] concluído %s", final)

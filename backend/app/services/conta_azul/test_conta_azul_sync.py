@@ -66,6 +66,8 @@ def base():
          patch.object(sync, "obter_configuracao_atual", return_value={"conta_financeira": "conta", "categoria": "pad"}), \
          patch.object(sync.identidade, "carregar_para_envio", return_value={"ana@x.com": PESSOA}), \
          patch.object(sync, "_exige_escolha", return_value=False) as exige, \
+         patch.object(sync, "vencimentos_por_liquidacao", return_value=None), \
+         patch.object(sync.fila_baixas, "reavaliar_pagamentos", return_value={}), \
          patch.object(sync.categorias, "carregar_mapa_categorias",
                       return_value={"uid": {}, "titulo": {"Material": "cat"}}):
         yield {"exige_escolha": exige}
@@ -240,7 +242,7 @@ def test_nova_tentativa_recupera_receita_ja_criada(real):
     orders = copy.deepcopy(ORDERS[:1])
     orders[0] |= {"status_envio": "ERRO", "tentativas_envio": 1}
     with patch.object(sync, "_carregar_orders", return_value=orders), \
-         patch.object(ca, "recuperar_receita", side_effect=lambda ref, *_: ("ev-velho", ["velha"]) if ref == "ESK-ORD-1" else None):
+         patch.object(ca, "recuperar_receita", side_effect=lambda ref, *_, **__: ("ev-velho", ["velha"]) if ref == "ESK-ORD-1" else None):
         list(sync._sync_eventos())
     assert [c.kwargs["referencia"] for c in real["criar"].call_args_list] == ["ESK-ORD-2"]
     assert real["db"]["o1"][0]["parcela_id"] == "velha"
@@ -458,13 +460,23 @@ def test_nao_criar_um_libera_o_outro(real, escolha_real):
 
 
 # --- só entradas, nunca baixa ------------------------------------------------------------------------
-def test_codigo_do_envio_nao_tem_como_dar_baixa():
-    """A taxa da plataforma muda o valor recebido: a baixa é feita à mão no Conta Azul."""
+def test_baixa_so_existe_no_caminho_do_saque():
+    """RN-02: o envio de entradas nunca dá baixa. Ela só acontece pelo worker, com a parcela sacada."""
     pasta = Path(inspect.getfile(sync)).parent
     for arquivo in pasta.glob("*.py"):
-        if not arquivo.name.startswith("test_"):
+        if not arquivo.name.startswith("test_") and arquivo.name not in ("baixas.py", "__init__.py"):   # __init__ só documenta
             codigo = arquivo.read_text(encoding="utf-8")
-            assert "/baixa" not in codigo and "realizar_baixa" not in codigo, arquivo.name
+            assert "/baixa" not in codigo and "criar_baixa" not in codigo, arquivo.name
+
+
+def test_vencimento_pela_liquidacao_e_recuperacao_nas_duas_datas(real):
+    """RN-05: com transações de todas as parcelas, vence na liquidação. A recuperação procura nas duas regras."""
+    liq = [datetime(2026, 2, 22, 13, tzinfo=timezone.utc), datetime(2026, 3, 23, 13, tzinfo=timezone.utc)]
+    pags = {"o1": [{**PAYMENTS["o1"][1], "installments": 2, "installment_amount": Decimal("300.00")}]}
+    with patch.object(sync, "vencimentos_por_liquidacao", side_effect=lambda uid, n: liq if uid == "p2" else None), \
+         patch.object(sync, "_payments_por_order", return_value=pags):
+        list(sync._sync_eventos())
+    assert [e["vencimento"] for e in real["db"]["o1"]] == ["2026-02-22", "2026-03-23"]
 
 
 def test_payment_tardio_nao_duplica_a_entrada_do_pedido(real):
