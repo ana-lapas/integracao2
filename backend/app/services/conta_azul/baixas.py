@@ -1,12 +1,24 @@
 """Baixa de parcela no Conta Azul (RN-02). Rotas verificadas na conta de teste em 2026-12-19.
 
-Só o worker (services/baixas/worker.py) chama este módulo, e só para parcela já SACADA.
+Só o worker (services/baixas/worker.py) dá baixa, e só para parcela já SACADA. A conciliação só
+CONSULTA (baixa_existente, parcela_existe) para diagnosticar um erro (RN-16, RN-17).
 """
 import logging
 
-from .receitas import EVENTOS, ResultadoIncertoError, _itens, _request
+from .receitas import EVENTOS, ContaAzulApiError, ResultadoIncertoError, _itens, _request
 
 logger = logging.getLogger(__name__)
+
+
+def parcela_existe(parcela_id: str) -> bool:
+    """A parcela ainda existe no CA? 404 = apagada lá (o GET da baixa não serve: devolve [] mesmo assim)."""
+    try:
+        _request("GET", f"{EVENTOS}/parcelas/{parcela_id}", servico="consultar_parcela")
+    except ContaAzulApiError as exc:
+        if exc.status_code == 404:
+            return False
+        raise
+    return True
 
 
 def baixa_existente(parcela_id: str) -> str | None:

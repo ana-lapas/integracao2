@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../lib/api';
 import { precisaAtencao } from '../lib/conciliacao';
-import type { ConciliacaoPage, ContextoPagamento, ReconStatus, TransacaoEskolare } from '../types';
+import type { CaStatus, ConciliacaoPage, ContextoPagamento, ReconStatus, TransacaoEskolare } from '../types';
 
 export const CONCILIACAO_KEY = 'conciliacao';
 const BASE = '/api/v1/conciliacao-eskolare';
@@ -15,7 +15,7 @@ const STALE_MS = 60_000;   // igual ao cache do backend
 export const chaveParcela = (batchUid: string, installment: number) => `${batchUid}:${installment}`;
 
 /**
- * Lista da conciliação. Filtros e página ficam na URL (`?busca=&recon=&batch=&pagina=`): o suporte
+ * Lista da conciliação. Filtros e página ficam na URL (`?busca=&recon=&batch=&ca=&pagina=`): o suporte
  * manda o link e a outra pessoa vê a mesma coisa.
  */
 export function useConciliacao() {
@@ -23,6 +23,7 @@ export function useConciliacao() {
   const busca = params.get('busca') ?? '';
   const recon = params.getAll('recon') as ReconStatus[];
   const batch = params.getAll('batch');
+  const ca = params.getAll('ca') as CaStatus[];
   const pagina = Math.max(1, Number(params.get('pagina')) || 1);
 
   // Digitação local + debounce: a URL (e a busca no servidor) só muda 300 ms depois da última tecla
@@ -33,11 +34,11 @@ export function useConciliacao() {
     if (busca !== texto.trim()) setTexto(busca);   // URL mudou por fora (voltar, link, limpar filtros)
   }
 
-  const mudar = useCallback((patch: { busca?: string; recon?: string[]; batch?: string[]; pagina?: number }) => {
+  const mudar = useCallback((patch: { busca?: string; recon?: string[]; batch?: string[]; ca?: string[]; pagina?: number }) => {
     setParams(atual => {
       const p = new URLSearchParams(atual);
       if (patch.busca !== undefined) { if (patch.busca.trim()) p.set('busca', patch.busca.trim()); else p.delete('busca'); }
-      for (const [chave, valores] of [['recon', patch.recon], ['batch', patch.batch]] as const) {
+      for (const [chave, valores] of [['recon', patch.recon], ['batch', patch.batch], ['ca', patch.ca]] as const) {
         if (valores) { p.delete(chave); valores.forEach(v => p.append(chave, v)); }
       }
       // Mudou filtro → volta à 1ª página
@@ -54,11 +55,12 @@ export function useConciliacao() {
   }, [texto, busca, mudar]);
 
   const lista = useQuery({
-    queryKey: [CONCILIACAO_KEY, 'lista', { busca, recon, batch, pagina }],
+    queryKey: [CONCILIACAO_KEY, 'lista', { busca, recon, batch, ca, pagina }],
     queryFn: async () => (await api.get<ConciliacaoPage>(`${BASE}/pagamentos`, {
       params: {
         limit: PAGE_SIZE, offset: (pagina - 1) * PAGE_SIZE,
         ...(busca && { busca }), ...(recon.length && { recon_status: recon }), ...(batch.length && { batch_status: batch }),
+        ...(ca.length && { ca_status: ca }),
       },
       paramsSerializer: { indexes: null },   // recon_status=a&recon_status=b (list[str] no FastAPI)
     })).data,
@@ -90,7 +92,7 @@ export function useConciliacao() {
   const [selecionado, setSelecionado] = useState<string | null>(null);
 
   return {
-    lista, filtros: { busca, recon, batch, pagina }, texto, setTexto, mudar,
+    lista, filtros: { busca, recon, batch, ca, pagina }, texto, setTexto, mudar,
     estaAberta, alternarParcela, recolhidos, alternarGrupo, selecionado, setSelecionado,
   };
 }

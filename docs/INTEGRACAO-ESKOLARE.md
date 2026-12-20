@@ -73,7 +73,7 @@ Baixas e jobs guardam o ambiente. `migrations/virada_producao.sql` também limpa
 - Conta de teste do CA: baixa com bruto + taxa → Quitado, líquido correto.
 
 ## Tela de conciliação (`/conciliacao`)
-Só leitura, sem tabela nova nem view. As regras estão em `backend/app/services/conciliacao_eskolare.py`.
+Sem tabela nova nem view. Leitura e regras em `backend/app/services/conciliacao_eskolare.py`; ações em `services/conciliacao_acoes.py`.
 
 **Como a tela se organiza:**
 - cabeçalho = pagamento;
@@ -96,3 +96,17 @@ Só leitura, sem tabela nova nem view. As regras estão em `backend/app/services
 - o worker de baixas invalida de forma suave.
 
 **Desempenho:** a carga sem cache leva segundos fora do Railway. O motivo é a transferência das ~2.700 parcelas desde o Supabase; a query em si leva ~20 ms.
+
+**Coluna Conta Azul** (`ca_status`, derivado, não gravado). Precedência:
+IGNORADO > VERIFICAR > ERRO > ENVIANDO > BAIXADO > EM_ABERTO > NAO_ENVIADO.
+- ENVIANDO = pagamento `ENVIANDO` ou job de baixa PENDING/RUNNING da parcela no ambiente atual.
+- VERIFICAR = chargeback e demais `VERIFICAR_MANUAL` (RN-15): sem botão.
+- A faixa "Parcelas no Conta Azul" conta parcelas por estado e filtra (`?ca=`).
+
+**Ações (no máximo um botão por linha):**
+- **Enviar** (NÃO ENVIADO, pagamento autorizado, parcela não estornada) e **Enviar pedido** (cabeçalho): o envio normal (`/conta-azul/sync/bulk`), sempre do pagamento inteiro (1 entrada com N parcelas). O modal avisa quantas parcelas vão.
+- **Dar baixa** (EM ABERTO + parcela sacada, sem chargeback): RN-16. Mesmo job do outbox, mesma regra e mesmo valor do worker (bruto + taxa); processado na hora numa thread e acompanhado pelo front a cada 1 s (`GET /jobs/{id}`). Clique duplo cai no mesmo job (`dedup_key`).
+- **Reenviar** (ERRO): envio que falhou → volta ao Enviar; parcela já baixada no CA → só grava o id; parcela existe sem baixa → fila; parcela **apagada no CA** (GET 404 e fora da lista do evento) → oferece **Recriar entrada**.
+- **Recriar entrada** (RN-17): só com todas as parcelas do pagamento ausentes do CA. Esquece a entrada no banco (JSON do pedido, ids das parcelas, jobs) e chama o envio normal; as baixas das parcelas sacadas entram sozinhas depois. Nada é apagado no CA.
+- Em `CONTA_AZUL_DRY_RUN`, Dar baixa/Reenviar/Recriar respondem 409.
+- Sem link "Ver no CA": não há URL estável e documentada da parcela na interface web do Conta Azul.

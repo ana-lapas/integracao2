@@ -64,7 +64,8 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 - [x] Identidades (`/identities`): união de cadastros confirmada pelo usuário
 - [x] Envio real verificado na conta de teste com dados fictícios (receita, parcelas em aberto, recuperação)
 - [x] Transações da Eskolare + baixa automática quando a parcela é sacada (`docs/INTEGRACAO-ESKOLARE.md`)
-- [x] Tela Conciliação (`/conciliacao`): pagamento → parcela → transações, só leitura (`services/conciliacao_eskolare.py`)
+- [x] Tela Conciliação (`/conciliacao`): pagamento → parcela → transações (`services/conciliacao_eskolare.py`)
+- [x] Conciliação: coluna Conta Azul + Enviar / Dar baixa / Reenviar / Recriar entrada (`services/conciliacao_acoes.py`, RN-16/17)
 - [ ] Envio dos pedidos reais à conta de teste e conferência
 - [ ] Virada para produção
 
@@ -101,7 +102,7 @@ backend/app/
 │ └── test.py
 ├── api/v1/eskolare.py
 ├── api/v1/conta_azul.py # NOVO (endpoints do CA)
-├── api/v1/conciliacao.py # conciliação Eskolare (só leitura; regras em services/conciliacao_eskolare.py)
+├── api/v1/conciliacao.py # conciliação Eskolare (leitura: services/conciliacao_eskolare.py; ações: services/conciliacao_acoes.py)
 ├── core/security.py
 └── database.py
 ```
@@ -135,7 +136,7 @@ backend/app/
 - **Ambientes do Conta Azul**: em SQL, sempre `tabela("...")` (`services/conta_azul/settings.py`) para `conta_azul_config`, `conta_azul_contato`, `mapeamento_categorias`, `eskolare_products` e `identidade_contato_ca`. Nunca o nome fixo: gravaria IDs da conta de teste na produção.
 - **Categoria no CA**: vem de `eskolare_products` (uid → título → padrão), nunca do mapeamento do Sophia.
 - **Contato no CA**: vem da identidade confirmada (`services/identidade.py` → `conta_azul/contatos.py`). Sem identidade, o pedido não é enviado. CPF recusado pelo CA: **nunca** recriar o contato sem CPF (duplicaria).
-- **Baixa só quando o dinheiro cai** (RN-02/RN-14): o envio só cria as entradas em aberto. A baixa é do worker (`services/baixas`), parcela a parcela, quando a Eskolare **saca** (nunca `available`), com bruto = parcela no CA e taxa = comissão + antecipação. Nenhum outro código pode dar baixa (há teste). Fluxo completo: `docs/INTEGRACAO-ESKOLARE.md`.
+- **Baixa só quando o dinheiro cai** (RN-02/RN-14): o envio só cria as entradas em aberto. A baixa é do worker (`services/baixas`; o botão da conciliação só enfileira e chama o mesmo `processar_job`, RN-16), parcela a parcela, quando a Eskolare **saca** (nunca `available`), com bruto = parcela no CA e taxa = comissão + antecipação. Nenhum outro código pode dar baixa (há teste). Fluxo completo: `docs/INTEGRACAO-ESKOLARE.md`.
 - **POST no CA nunca é repetido às cegas** (5xx/timeout → `ResultadoIncertoError`); a próxima tentativa consulta antes (`recuperar_receita`).
 - **Teste × produção**: pedidos são únicos. `conta_azul_ambiente` trava o envio a outra conta até rodar `migrations/virada_producao.sql`.
 - **Conferência de clientes** (`integrations/eskolare/conferencia.py`): só leitura, só informativa. Lê `student_responsible` e `conta_azul_contato` (esta sem `tabela()`, de propósito: só o nome). Nunca usar no sync.

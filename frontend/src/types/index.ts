@@ -231,19 +231,37 @@ export interface ParcelaConciliacao {
   batch_uid: string; installment: number; batch_number: string | null;
   batch_status: string;                 // PENDING | AVAILABLE | WITHDRAWN | COMPLETED | REVERTED
   gross_amount: Money; commission_amount: Money; anticipation_amount: Money; net_amount: Money;
-  conta_azul_baixa_id: string | null; status_envio: string; mensagem_erro: string | null;
+  conta_azul_baixa_id: string | null; data_saque: string | null;
   recon_status: ReconStatus;
+  ca_status: CaStatus; ca_motivo: string | null; ca_acao: AcaoCa | null; job_id: number | null;
+}
+
+/** Situação da parcela no Conta Azul (derivada no backend, services/conciliacao_eskolare.py). */
+export type CaStatus = 'NAO_ENVIADO' | 'ENVIANDO' | 'EM_ABERTO' | 'BAIXADO' | 'ERRO' | 'VERIFICAR' | 'IGNORADO';
+export type AcaoCa = 'enviar' | 'baixar' | 'reenviar';
+
+/** Resposta de baixar/reenviar/recriar (services/conciliacao_acoes.py). */
+export interface ResultadoAcaoCa {
+  resultado: 'na_fila' | 'ja_feito' | 'enviar' | 'entrada_apagada' | 'pronto_para_enviar';
+  job_id?: number; baixa_id?: string; payment_uid?: string; code?: string; parcelas?: number;
+}
+
+export interface JobBaixa {
+  id: number; status: 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED'; tentativas: number; ultimo_erro: string | null;
+  status_envio: string | null; mensagem_erro: string | null; conta_azul_baixa_id: string | null; concluido: boolean;
 }
 
 export interface PagamentoConciliacao {
   payment_uid: string; code: string | null; order_number: string | null;
   amount: Money; installments: number | null; date_paid: string | null;
   recon_status: ReconStatus; parcelas: ParcelaConciliacao[];
+  pode_enviar: boolean;   // [Enviar pedido]: o envio é do pagamento inteiro (1 entrada com N parcelas)
 }
 
 export interface ConciliacaoPage {
   results: PagamentoConciliacao[]; total: number;
   kpis: Partial<Record<ReconStatus, number>>; total_sem_filtro: number;
+  kpis_ca: Partial<Record<CaStatus, number>>; total_parcelas: number;   // parcelas, antes do filtro ?ca=
 }
 
 export interface ContextoPagamento {

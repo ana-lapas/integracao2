@@ -163,6 +163,33 @@ def processar_fila(limite: int = 50) -> dict:
     return stats
 
 
+def processar_job_id(job_id: int) -> str | None:
+    """Processa UM job agora (botão "Dar baixa"/"Reenviar" da conciliação, RN-16).
+
+    Mesmo caminho do laço (processar_job: GET antes do POST, mesmos valores). Claim por id com
+    SKIP LOCKED: se o laço já pegou este job, aqui não faz nada (clique duplo não duplica).
+    """
+    s = get_settings()
+    conta = (obter_configuracao_atual() or {}).get("conta_financeira")
+    if s.dry_run or not conta:
+        return None
+    with SessionLocal() as ss:
+        job = ss.execute(text("""
+            UPDATE public.outbox_jobs SET status = 'RUNNING', tentativas = tentativas + 1,
+                   iniciado_em = NOW(), atualizado_em = NOW()
+            WHERE id = (SELECT id FROM public.outbox_jobs WHERE id = :id AND status = 'PENDING' AND ambiente = :a
+                        FOR UPDATE SKIP LOCKED)
+            RETURNING id, batch_id, tentativas
+        """), {"id": job_id, "a": s.env}).mappings().first()
+        ss.commit()
+    if job is None:
+        return None
+    try:
+        return processar_job(dict(job), s.env, conta)
+    finally:
+        conciliacao_eskolare.limpar_cache()   # a tela busca de novo quando o job termina
+
+
 def tentar_falhas_de_novo() -> int:
     """Botão da tela: falhas definitivas voltam para a fila (depois de corrigir a causa)."""
     with SessionLocal() as s:

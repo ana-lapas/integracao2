@@ -1,6 +1,7 @@
 import { memo } from 'react';
-import { ChevronRight, Landmark } from 'lucide-react';
-import { Badge, EnvioBadge } from '../ui';
+import { ChevronRight } from 'lucide-react';
+import { Badge } from '../ui';
+import { ContaAzulCelula } from './ContaAzulCelula';
 import { ReconBadge } from './ReconBadge';
 import { chaveParcela, useTransacoesParcela } from '../../hooks/useConciliacao';
 import { BATCH_STATUS, COLUNAS, EVENTOS, TX_STATUS } from '../../lib/conciliacao';
@@ -11,20 +12,16 @@ import type { Money, ParcelaConciliacao } from '../../types';
 
 const soma = (...v: Money[]) => v.reduce<number>((t, x) => t + (Number(x) || 0), 0);
 
-/** Baixa no Conta Azul: o id quando feita; erro/verificar com o motivo; senão, "—". */
-function Baixa({ p }: { p: ParcelaConciliacao }) {
-  if (p.conta_azul_baixa_id) return <Badge tom="verde" icone={Landmark} title={`Baixa ${p.conta_azul_baixa_id}`}>Baixada</Badge>;
-  if (p.status_envio === 'ERRO' || p.status_envio === 'VERIFICAR_MANUAL') return <EnvioBadge status={p.status_envio} title={p.mensagem_erro ?? undefined} />;
-  return <span className="text-slate-400" title={p.mensagem_erro ?? undefined}>—</span>;
+interface Props {
+  p: ParcelaConciliacao; parcelas: number; aberta: boolean; onAlternar: (chave: string) => void;
+  ocupada: boolean; onAcao: (p: ParcelaConciliacao) => void;
 }
-
-interface Props { p: ParcelaConciliacao; parcelas: number; aberta: boolean; onAlternar: (chave: string) => void; }
 
 /**
  * Linha = parcela (a unidade de ação). Nunca mostra o total do pagamento, dados do cliente nem o
  * status de cada transação: isso fica no cabeçalho, no painel e na expansão.
  */
-export const ParcelaLinha = memo(function ParcelaLinha({ p, parcelas, aberta, onAlternar }: Props) {
+export const ParcelaLinha = memo(function ParcelaLinha({ p, parcelas, aberta, onAlternar, ocupada, onAcao }: Props) {
   const chave = chaveParcela(p.batch_uid, p.installment);
   const situacao = BATCH_STATUS[p.batch_status] ?? { label: p.batch_status, tom: 'cinza' as const };
   return (
@@ -45,7 +42,7 @@ export const ParcelaLinha = memo(function ParcelaLinha({ p, parcelas, aberta, on
         </td>
         <td className={`${ui.td} ${ui.num} text-right font-medium`}>{fmtBRL(p.net_amount)}</td>
         <td className={ui.td}><Badge tom={situacao.tom}>{situacao.label}</Badge></td>
-        <td className={ui.td}><Baixa p={p} /></td>
+        <td className={ui.td}><ContaAzulCelula p={p} ocupada={ocupada} onAcao={onAcao} /></td>
         <td className={ui.td}><ReconBadge status={p.recon_status} /></td>
       </tr>
       {aberta && <ParcelaExpansao p={p} />}

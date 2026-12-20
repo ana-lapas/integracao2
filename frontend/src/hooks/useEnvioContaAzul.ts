@@ -7,8 +7,9 @@ import { avisarEnvio, plural } from '../lib/envioResultado';
 import type { LinhaEnvio } from '../lib/envioStatus';
 import { useSyncStreamMutation } from './useSyncStreamMutation';
 import { CONTA_AZUL_STATUS_KEY, useContaAzulStatus, useDestinoEnvio } from './useContaAzulStatus';
+import { CONCILIACAO_KEY } from './useConciliacao';
 
-const INVALIDATE = ['payments', 'orders', 'customers', CONTA_AZUL_STATUS_KEY];
+const INVALIDATE = ['payments', 'orders', 'customers', CONTA_AZUL_STATUS_KEY, CONCILIACAO_KEY];
 const MAX_ENVIO = 500;   // limite do endpoint /sync/bulk
 
 /** Seleção, envio (RN-02: só cria entradas em aberto) e ignorar/restaurar (RN-09), iguais em Pedidos e Pagamentos. `unidade`: ['pagamento', 'pagamentos']. */

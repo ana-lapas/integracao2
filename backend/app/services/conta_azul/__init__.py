@@ -76,4 +76,13 @@ RN-14  Transações da Eskolare (fonte do dinheiro)
 RN-15  Estorno e chargeback
     Estornada antes da baixa: ignorada. Chargeback, ou estorno depois da baixa: nada é feito no
     CA automaticamente; a parcela fica "Verificar no CA" e o Dashboard avisa.
+
+RN-16  Baixa manual (tela Conciliação)
+    [Dar baixa] só antecipa a automática: mesma regra (parcela sacada, sem chargeback), mesmo
+    valor (bruto + taxa) e mesmo caminho (job do outbox → worker). [Reenviar] confere o CA antes:
+    se a baixa já existe, só grava o id.
+
+RN-17  Recriar entrada
+    Só quando TODAS as parcelas do pagamento sumiram do CA (GET da parcela 404 e ausente da lista
+    do evento). Esquece a entrada antiga no banco (nada é apagado no CA) e o envio normal cria outra.
 """

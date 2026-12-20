@@ -92,3 +92,31 @@ def test_dry_run_nao_processa():
         gs.return_value.dry_run = True
         assert W.processar_fila() == {"dry_run": True}
     clamar.assert_not_called()
+
+
+# --- processar_job_id (botão da conciliação, RN-16) ----------------------------------------------
+@pytest.fixture
+def um_job():
+    from unittest.mock import MagicMock
+    s = MagicMock(env="development", dry_run=False)
+    with patch.object(W, "get_settings", return_value=s), \
+         patch.object(W, "obter_configuracao_atual", return_value={"conta_financeira": "cf"}), \
+         patch.object(W, "SessionLocal") as sessao, patch.object(W, "processar_job", return_value="ENVIADO") as proc, \
+         patch.object(W.conciliacao_eskolare, "limpar_cache") as limpar:
+        claim = sessao.return_value.__enter__.return_value.execute.return_value.mappings.return_value.first
+        yield {"settings": s, "claim": claim, "processar": proc, "limpar": limpar}
+
+
+def test_processar_job_id_usa_o_mesmo_processar_job(um_job):
+    um_job["claim"].return_value = dict(JOB)
+    assert W.processar_job_id(1) == "ENVIADO"
+    um_job["processar"].assert_called_once_with(JOB, "development", "cf")
+    um_job["limpar"].assert_called_once()
+
+
+def test_processar_job_id_job_ja_pego_ou_dry_run_nao_faz_nada(um_job):
+    um_job["claim"].return_value = None            # outro processo pegou (SKIP LOCKED) ou já não está PENDING
+    assert W.processar_job_id(1) is None
+    um_job["settings"].dry_run = True
+    assert W.processar_job_id(1) is None
+    um_job["processar"].assert_not_called()

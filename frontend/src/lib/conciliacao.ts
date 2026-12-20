@@ -1,4 +1,4 @@
-import type { ReconStatus } from '../types';
+import type { AcaoCa, CaStatus, ReconStatus } from '../types';
 import type { Tom } from './tons';
 
 /**
@@ -18,6 +18,19 @@ export const RECON: Record<ReconStatus, { label: string; tom: Tom; dica: string 
   SEM_TX:                  { label: 'Sem transações',      tom: 'cinza',    dica: 'Sincronize as transações da Eskolare' },
   SEM_BATCHES:             { label: 'Sem parcelas',        tom: 'cinza',    dica: 'A Eskolare ainda não gerou as parcelas' },
 };
+
+/** Situação da parcela no Conta Azul. Regras no backend (ca_status_parcela). */
+export const CA: Record<CaStatus, { label: string; tom: Tom; dica: string }> = {
+  NAO_ENVIADO: { label: 'Não enviado', tom: 'cinza',    dica: 'A entrada ainda não foi criada no Conta Azul' },
+  ENVIANDO:    { label: 'Enviando',    tom: 'azul',     dica: 'Envio ou baixa em andamento' },
+  EM_ABERTO:   { label: 'Em aberto',   tom: 'azul',     dica: 'Entrada criada; a baixa entra quando a Eskolare sacar' },
+  BAIXADO:     { label: 'Baixado',     tom: 'verde',    dica: 'Recebimento registrado no Conta Azul' },
+  ERRO:        { label: 'Erro',        tom: 'vermelho', dica: 'O envio ou a baixa falhou: veja o motivo e reenvie' },
+  VERIFICAR:   { label: 'Verificar',   tom: 'ambar',    dica: 'Chargeback ou inconsistência: conferir no Conta Azul' },
+  IGNORADO:    { label: 'Ignorado',    tom: 'cinza',    dica: 'Não vai para o Conta Azul' },
+};
+
+export const ACAO_CA: Record<AcaoCa, string> = { enviar: 'Enviar', baixar: 'Dar baixa', reenviar: 'Reenviar' };
 
 /** Colunas da tabela (cabeçalho do pagamento e expansão ocupam todas). */
 export const COLUNAS = 9;
