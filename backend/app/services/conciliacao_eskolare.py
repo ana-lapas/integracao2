@@ -1,0 +1,288 @@
+"""Conciliação Eskolare: pagamento → parcela (batch + installment) → transações. Só leitura.
+
+Confere se o que a Eskolare registrou nas transações bate com as parcelas (`eskolare_batches`)
+e com o pagamento (`eskolare_payments`). Não escreve nada e não chama API externa.
+
+Diferenças em relação à spec (dados reais desta escola, 2026-12-20):
+- 1 batch = 1 PAGAMENTO; a parcela é batch + installment (552 batches → 2.729 parcelas).
+- Por parcela há 2 transações (venda + comissão) ou 3 (+ antecipação ou chargeback).
+  `commission-receivable` não existe.
+- Líquido = bruto − comissão − antecipação (o mesmo de baixas/regras.compute_net_amount).
+"""
+from __future__ import annotations
+
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
+from decimal import Decimal
+from typing import Any, TypeVar
+
+from sqlalchemy import text
+
+from app.database import SessionLocal
+
+TOLERANCIA = Decimal("0.01")
+ZERO = Decimal("0")
+CACHE_TTL_S = 60
+
+# Status da conciliação. Cor no front: OK verde · REVERTIDO âmbar · SEM_* cinza · o resto vermelho
+OK, REVERTIDO, SEM_TX, SEM_BATCHES = "OK", "REVERTIDO", "SEM_TX", "SEM_BATCHES"
+CHARGEBACK, TX_INCOMPLETAS = "CHARGEBACK", "TX_INCOMPLETAS"
+DIVERGENTE_VALOR, DIVERGENTE_TAXA, NET_INCONSISTENTE = "DIVERGENTE_VALOR", "DIVERGENTE_TAXA", "NET_INCONSISTENTE"
+DIVERGENTE_INSTALLMENTS, COM_PENDENCIA = "DIVERGENTE_INSTALLMENTS", "COM_PENDENCIA"
+
+# Ordem das transações na expansão: o dinheiro entra, depois o que a Eskolare desconta
+_ORDEM_EVENTO = {"sale": 0, "commission-payable": 1, "anticipation-cost": 2, "chargeback": 3}
+
+
+# --- regras (puras) ------------------------------------------------------------------------
+def _dec(v: Any) -> Decimal:
+    return ZERO if v is None else Decimal(str(v))
+
+
+def _difere(a: Any, b: Any) -> bool:
+    """Diferença acima de 1 centavo (arredondamento da Eskolare não é divergência)."""
+    return abs(_dec(a) - _dec(b)) > TOLERANCIA
+
+
+def recon_parcela(p: Mapping[str, Any]) -> str:
+    """Status de UMA parcela. A primeira regra que casar vence (ordem = gravidade).
+
+    `p`: valores gravados na parcela (gross/commission/anticipation/net_amount, batch_status) e os
+    agregados das transações (n_tx, n_venda, n_comissao, n_chargeback, soma_venda/comissao/antecipacao).
+    """
+    if not p.get("n_tx") or not p.get("n_venda"):
+        return SEM_TX                      # parcela sem a venda: nada a conferir (sync incompleto)
+    if p.get("n_chargeback"):
+        return CHARGEBACK                  # RN-15: o cliente contestou; revisar no CA, nunca automático
+    if p.get("batch_status") == "REVERTED":
+        return REVERTIDO                   # estorno legítimo: âmbar, não é erro
+    if not p.get("n_comissao"):
+        return TX_INCOMPLETAS              # toda venda tem comissão; sem ela o líquido estaria errado
+    if _difere(p.get("gross_amount"), p.get("soma_venda")):
+        return DIVERGENTE_VALOR
+    if (_difere(p.get("commission_amount"), p.get("soma_comissao"))
+            or _difere(p.get("anticipation_amount"), p.get("soma_antecipacao"))):
+        return DIVERGENTE_TAXA             # taxa = comissão + antecipação (o que vai como `taxa` na baixa)
+    esperado = _dec(p.get("gross_amount")) - _dec(p.get("commission_amount")) - _dec(p.get("anticipation_amount"))
+    if _difere(p.get("net_amount"), esperado):
+        return NET_INCONSISTENTE
+    return OK
+
+
+def recon_pagamento(installments: int | None, amount: Any, parcelas: list[Mapping[str, Any]]) -> str:
+    """Status do pagamento a partir das parcelas já classificadas (`recon_status` em cada uma)."""
+    if not parcelas:
+        return SEM_BATCHES                 # autorizado, mas a Eskolare ainda não gerou transações
+    if len(parcelas) != (installments or 1):
+        return DIVERGENTE_INSTALLMENTS
+    if _difere(sum((_dec(p.get("gross_amount")) for p in parcelas), ZERO), amount):
+        return DIVERGENTE_VALOR
+    if all(p.get("batch_status") == "REVERTED" for p in parcelas):
+        return REVERTIDO                   # tudo estornado: âmbar, não é erro
+    if any(p["recon_status"] not in (OK, REVERTIDO) for p in parcelas):
+        return COM_PENDENCIA               # o cabeçalho não pode ficar verde com uma linha vermelha
+    return OK
+
+
+# --- cache em memória (sem Redis) ------------------------------------------------------------
+T = TypeVar("T")
+_cache: dict[tuple, tuple[float, Any]] = {}
+_trava = threading.Lock()
+
+
+def _em_cache(chave: tuple, calcular: Callable[[], T]) -> T:
+    """60 s por chave. O sync de transações e a fila de baixas limpam ao terminar (limpar_cache)."""
+    agora = time.monotonic()
+    with _trava:
+        achado = _cache.get(chave)
+        if achado and agora - achado[0] < CACHE_TTL_S:
+            return achado[1]
+    valor = calcular()
+    with _trava:
+        _cache[chave] = (agora, valor)
+    return valor
+
+
+# A lista inteira é o que pesa (a transferência do Supabase leva segundos; a query, ~20 ms).
+# Por isso ela tem stale-while-revalidate: passados 60 s, devolve a anterior na hora e recalcula
+# em segundo plano. Só depois de invalidar de verdade (sync de transações) a tela espera o cálculo.
+_base: dict[str, Any] = {"valor": None, "em": 0.0, "valido": False, "geracao": 0}
+_calculando = threading.Lock()   # um cálculo por vez: quem chega durante ele espera o resultado
+
+
+def _base_fresca() -> bool:
+    return _base["valido"] and time.monotonic() - _base["em"] < CACHE_TTL_S
+
+
+def _recalcular_base(calcular: Callable[[], list[dict]]) -> list[dict]:
+    with _calculando:
+        if _base_fresca():          # outra requisição acabou de calcular
+            return _base["valor"]
+        geracao = _base["geracao"]
+        valor = calcular()
+        with _trava:
+            # Invalidado DURANTE o cálculo (o sync terminou no meio): não guardar dado de antes do sync
+            if _base["geracao"] == geracao:
+                _base.update(valor=valor, em=time.monotonic(), valido=True)
+        return valor
+
+
+def _base_em_cache(calcular: Callable[[], list[dict]]) -> list[dict]:
+    if _base_fresca():
+        return _base["valor"]
+    if _base["valido"]:
+        # Expirou só pelo tempo: devolve a anterior já e atualiza por trás (se ninguém estiver atualizando)
+        if not _calculando.locked():
+            threading.Thread(target=_recalcular_base, args=(calcular,), daemon=True, name="conciliacao-cache").start()
+        return _base["valor"]
+    return _recalcular_base(calcular)   # 1ª vez ou invalidado pelo sync: espera o dado novo
+
+
+def limpar_cache(suave: bool = False) -> None:
+    """Invalida a conciliação. `suave`: a próxima leitura ainda devolve a lista anterior e atualiza por
+    trás (o worker de baixas chama a cada rodada; esperar segundos toda vez travaria a tela)."""
+    with _trava:
+        _cache.clear()
+        if suave:
+            _base["em"] = 0.0
+        else:
+            _base["valido"] = False
+            _base["geracao"] += 1
+
+
+# --- leitura ---------------------------------------------------------------------------------
+# Duas queries para a tela inteira (sem N+1): pagamentos uma vez e parcelas sem repetir os dados
+# do pagamento (o volume pesa mais que o banco: a query leva ~20 ms, a transferência é que demora).
+# Universo: pagamentos com parcelas + autorizados sem parcelas. Cancelados/recusados/aguardando
+# ficam fora: não há dinheiro a conciliar.
+_SQL_PAGAMENTOS = text("""
+    SELECT p.eskolare_uid::text AS payment_uid, p.code, p.order_number, p.amount, p.installments, p.date_paid
+    FROM public.eskolare_payments p
+    WHERE p.status = 'authorized' OR EXISTS (SELECT 1 FROM public.eskolare_batches b WHERE b.payment_uid = p.eskolare_uid)
+    ORDER BY p.date_paid DESC NULLS LAST, p.code
+""")
+
+_SQL_PARCELAS = text("""
+    WITH tx AS (
+        SELECT batch_uid, installment,
+               COUNT(*) AS n_tx,
+               COUNT(*) FILTER (WHERE event = 'sale') AS n_venda,
+               COUNT(*) FILTER (WHERE event = 'commission-payable') AS n_comissao,
+               COUNT(*) FILTER (WHERE event = 'chargeback') AS n_chargeback,
+               SUM(amount) FILTER (WHERE event = 'sale') AS soma_venda,
+               SUM(amount) FILTER (WHERE event = 'commission-payable') AS soma_comissao,
+               SUM(amount) FILTER (WHERE event = 'anticipation-cost') AS soma_antecipacao
+        FROM public.eskolare_transactions
+        WHERE batch_uid IS NOT NULL
+        GROUP BY batch_uid, installment
+    )
+    SELECT b.payment_uid::text AS payment_uid, b.eskolare_uid::text AS batch_uid, b.installment, b.batch_number,
+           b.batch_status, b.gross_amount, b.commission_amount, b.anticipation_amount, b.net_amount,
+           b.conta_azul_baixa_id, b.status_envio, b.mensagem_erro,
+           tx.n_tx, tx.n_venda, tx.n_comissao, tx.n_chargeback, tx.soma_venda, tx.soma_comissao, tx.soma_antecipacao
+    FROM public.eskolare_batches b
+    -- o batch é o pagamento inteiro: juntar também pela parcela, senão mistura as transações
+    LEFT JOIN tx ON tx.batch_uid = b.eskolare_uid AND tx.installment = b.installment
+    ORDER BY b.installment
+""")
+
+# O que vai para o front em cada parcela (os agregados das transações só servem para classificar)
+_CAMPOS_PARCELA = ("batch_uid", "installment", "batch_number", "batch_status", "gross_amount", "commission_amount",
+                   "anticipation_amount", "net_amount", "conta_azul_baixa_id", "status_envio", "mensagem_erro")
+
+
+def montar_pagamentos(pagamentos: Iterable[Mapping[str, Any]], parcelas: Iterable[Mapping[str, Any]]) -> list[dict]:
+    """Pagamentos + parcelas → pagamentos com as parcelas dentro, já classificados (ordem dos pagamentos mantida)."""
+    por_uid = {p["payment_uid"]: {**p, "parcelas": []} for p in pagamentos}
+    for r in parcelas:
+        pg = por_uid.get(r["payment_uid"])
+        if pg is None:
+            continue   # parcela de pagamento fora do universo (ou ainda não sincronizado)
+        parcela = {k: r[k] for k in _CAMPOS_PARCELA}
+        parcela["recon_status"] = recon_parcela(r)
+        pg["parcelas"].append(parcela)
+    for pg in por_uid.values():
+        pg["recon_status"] = recon_pagamento(pg["installments"], pg["amount"], pg["parcelas"])
+    return list(por_uid.values())
+
+
+def _todos() -> list[dict]:
+    def calcular() -> list[dict]:
+        with SessionLocal() as s:
+            pagamentos = s.execute(_SQL_PAGAMENTOS).mappings().all()
+            parcelas = s.execute(_SQL_PARCELAS).mappings().all()
+        return montar_pagamentos(pagamentos, parcelas)
+    return _base_em_cache(calcular)
+
+
+def filtrar(pagamentos: list[dict], busca: str | None, recon_status: list[str] | None,
+            batch_status: list[str] | None) -> tuple[list[dict], Counter]:
+    """Aplica busca e filtros. KPIs contam ANTES do filtro de recon_status (os números são o filtro)."""
+    termo = (busca or "").strip().lower()
+
+    def casa_busca(pg: dict) -> bool:
+        campos = [pg["code"], pg["order_number"], *(p["batch_number"] for p in pg["parcelas"])]
+        return not termo or any(termo in (c or "").lower() for c in campos)
+
+    def casa_batch(pg: dict) -> bool:
+        return not batch_status or any(p["batch_status"] in batch_status for p in pg["parcelas"])
+
+    base = [pg for pg in pagamentos if casa_busca(pg) and casa_batch(pg)]
+    kpis = Counter(pg["recon_status"] for pg in base)
+    if recon_status:
+        # Vale o status do pagamento OU de alguma parcela (ex.: achar todo CHARGEBACK)
+        base = [pg for pg in base
+                if pg["recon_status"] in recon_status or any(p["recon_status"] in recon_status for p in pg["parcelas"])]
+    return base, kpis
+
+
+def listar(busca: str | None = None, recon_status: list[str] | None = None, batch_status: list[str] | None = None,
+           offset: int = 0, limit: int = 50) -> dict:
+    """Página de PAGAMENTOS (cada um com todas as parcelas): um pagamento nunca fica dividido entre páginas."""
+    achados, kpis = filtrar(_todos(), busca, recon_status, batch_status)
+    return {"results": achados[offset:offset + limit], "total": len(achados),
+            "kpis": dict(kpis), "total_sem_filtro": sum(kpis.values())}
+
+
+def contexto_pagamento(code: str) -> dict | None:
+    """Painel lateral: cliente, forma, datas e a divergência entre a soma das parcelas e o total."""
+    def calcular() -> dict | None:
+        with SessionLocal() as s:
+            r = s.execute(text("""
+                SELECT p.eskolare_uid::text AS payment_uid, p.code, p.order_number, p.amount, p.installments,
+                       p.payment_method, p.date_paid, p.due_date, p.status,
+                       o.customer_name, o.customer_cpf,
+                       COALESCE(SUM(b.gross_amount), 0) AS soma_bruto, COALESCE(SUM(b.net_amount), 0) AS soma_liquido,
+                       COUNT(b.id) AS n_parcelas
+                FROM public.eskolare_payments p
+                LEFT JOIN public.eskolare_orders o ON o.eskolare_uid = p.order_uid
+                LEFT JOIN public.eskolare_batches b ON b.payment_uid = p.eskolare_uid
+                WHERE p.code = :code
+                GROUP BY p.id, o.id
+                LIMIT 1
+            """), {"code": code}).mappings().first()
+        if r is None:
+            return None
+        d = dict(r)
+        # O número cru; o front decide mostrar ±0,01 como ok
+        d["divergencia_valor"] = _dec(d["soma_bruto"]) - _dec(d["amount"])
+        return d
+    return _em_cache(("pagamento", code), calcular)
+
+
+def transacoes_parcela(batch_uid: str, installment: int) -> list[dict]:
+    """Transações de uma parcela (expansão). Nunca cartão nem conta bancária: o sync não grava."""
+    def calcular() -> list[dict]:
+        with SessionLocal() as s:
+            rows = s.execute(text("""
+                SELECT eskolare_uid::text AS eskolare_uid, event, type, amount, status, date,
+                       withdrawal_code, withdrawal_date
+                FROM public.eskolare_transactions
+                WHERE batch_uid = CAST(:b AS uuid) AND installment = :i
+                ORDER BY date NULLS LAST
+            """), {"b": batch_uid, "i": installment}).mappings().all()
+        # sorted é estável: dentro do mesmo evento, mantém a ordem por data do SQL
+        return sorted((dict(r) for r in rows), key=lambda t: _ORDEM_EVENTO.get(t["event"], 9))
+    return _em_cache(("transacoes", batch_uid, installment), calcular)

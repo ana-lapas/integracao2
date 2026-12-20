@@ -219,3 +219,42 @@ export interface ProductsPage {
 
 /** Resposta de POST /api/v1/eskolare/sync/products */
 export interface SyncProductsResult { total: number; catalogo: number; pedidos: number; erros: number; duracao_s: number; }
+
+// --- Conciliação Eskolare (GET /api/v1/conciliacao-eskolare/...) -------------------------------
+/** Status de conciliação (regras em backend/app/services/conciliacao_eskolare.py). */
+export type ReconStatus =
+  | 'OK' | 'REVERTIDO' | 'SEM_TX' | 'SEM_BATCHES' | 'CHARGEBACK' | 'TX_INCOMPLETAS'
+  | 'DIVERGENTE_VALOR' | 'DIVERGENTE_TAXA' | 'NET_INCONSISTENTE' | 'DIVERGENTE_INSTALLMENTS' | 'COM_PENDENCIA';
+
+/** Uma parcela = batch + installment (o batch da Eskolare é o pagamento inteiro). */
+export interface ParcelaConciliacao {
+  batch_uid: string; installment: number; batch_number: string | null;
+  batch_status: string;                 // PENDING | AVAILABLE | WITHDRAWN | COMPLETED | REVERTED
+  gross_amount: Money; commission_amount: Money; anticipation_amount: Money; net_amount: Money;
+  conta_azul_baixa_id: string | null; status_envio: string; mensagem_erro: string | null;
+  recon_status: ReconStatus;
+}
+
+export interface PagamentoConciliacao {
+  payment_uid: string; code: string | null; order_number: string | null;
+  amount: Money; installments: number | null; date_paid: string | null;
+  recon_status: ReconStatus; parcelas: ParcelaConciliacao[];
+}
+
+export interface ConciliacaoPage {
+  results: PagamentoConciliacao[]; total: number;
+  kpis: Partial<Record<ReconStatus, number>>; total_sem_filtro: number;
+}
+
+export interface ContextoPagamento {
+  payment_uid: string; code: string; order_number: string | null; status: string;
+  amount: Money; installments: number | null; date_paid: string | null; due_date: string | null;
+  payment_method: { name?: string; group?: string } | null;
+  customer_name: string | null; customer_cpf: string | null;
+  soma_bruto: Money; soma_liquido: Money; n_parcelas: number; divergencia_valor: Money;
+}
+
+export interface TransacaoEskolare {
+  eskolare_uid: string; event: string; type: string | null; amount: Money; status: string;
+  date: string | null; withdrawal_code: string | null; withdrawal_date: string | null;
+}

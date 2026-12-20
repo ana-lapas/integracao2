@@ -71,3 +71,28 @@ Baixas e jobs guardam o ambiente. `migrations/virada_producao.sql` também limpa
 - 5.895 transações reais num banco descartável: 2.717 parcelas, 0 dado sensível, 2º sync sem duplicar.
 - 219 baixas simuladas (CA falso), 0 com taxa incoerente; 2ª passada do worker sem novas baixas; 12 chargebacks em "verificar".
 - Conta de teste do CA: baixa com bruto + taxa → Quitado, líquido correto.
+
+## Tela de conciliação (`/conciliacao`)
+Só leitura, sem tabela nova nem view. As regras estão em `backend/app/services/conciliacao_eskolare.py`.
+
+**Como a tela se organiza:**
+- cabeçalho = pagamento;
+- linha = parcela (batch + installment);
+- expansão = transações, buscadas só quando a linha abre.
+
+**Regras por parcela:**
+- precisa ter `sale` e `commission-payable`; `anticipation-cost` é opcional;
+- líquido = bruto − comissão − antecipação;
+- tolerância de ±0,01;
+- chargeback → vermelho; estorno → âmbar.
+
+**Regras por pagamento:**
+- número de parcelas igual a `installments` e soma do bruto igual a `amount`;
+- se uma parcela está vermelha, o cabeçalho fica "Parcela a conferir", nunca verde.
+
+**Cache em memória, sem Redis:**
+- 60 s, com stale-while-revalidate;
+- o sync de transações invalida de verdade;
+- o worker de baixas invalida de forma suave.
+
+**Desempenho:** a carga sem cache leva segundos fora do Railway. O motivo é a transferência das ~2.700 parcelas desde o Supabase; a query em si leva ~20 ms.

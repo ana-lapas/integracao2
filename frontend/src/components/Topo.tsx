@@ -1,4 +1,4 @@
-import { CreditCard, Fingerprint, FlaskConical, LayoutDashboard, ReceiptText, Settings, Tags, Unplug, Users } from 'lucide-react';
+import { CreditCard, Fingerprint, FlaskConical, LayoutDashboard, ReceiptText, Scale, Settings, Tags, Unplug, Users } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useContaAzulStatus } from '../hooks/useContaAzulStatus';
@@ -9,6 +9,7 @@ const TABS = [
   { to: '/identities', label: 'Identidades', icone: Fingerprint },
   { to: '/orders', label: 'Pedidos', icone: ReceiptText },
   { to: '/payments', label: 'Pagamentos', icone: CreditCard },
+  { to: '/conciliacao', label: 'Conciliação', icone: Scale },
   { to: '/products', label: 'Produtos', icone: Tags },
   { to: '/settings', label: 'Configurações', icone: Settings },
 ];

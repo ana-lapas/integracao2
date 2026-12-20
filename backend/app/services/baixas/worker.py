@@ -15,6 +15,7 @@ import httpx
 from sqlalchemy import text
 
 from app.database import SessionLocal
+from app.services import conciliacao_eskolare
 from app.services.conta_azul import baixas as ca_baixas
 from app.services.conta_azul.auth import ContaAzulAuthError
 from app.services.conta_azul.configuracoes import obter_configuracao_atual
@@ -158,6 +159,7 @@ def processar_fila(limite: int = 50) -> dict:
         stats[r] = stats.get(r, 0) + 1
     if stats:
         logger.info("[baixas] fila processada %s", stats)
+        conciliacao_eskolare.limpar_cache(suave=True)   # baixas novas aparecem na conciliação sem travar a tela
     return stats
 
 

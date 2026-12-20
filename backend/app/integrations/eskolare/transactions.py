@@ -198,7 +198,7 @@ def _sync_eventos() -> Iterator[dict]:
             if url:
                 client._ensure_same_host(url)
     _gravar_watermark()
-    stats |= fila.reavaliar()   # parcelas que mudaram de status → baixa, espera ou revisão
+    stats |= fila.reavaliar()   # parcelas que mudaram de status → baixa, espera ou revisão (limpa o cache da conciliação)
     final = {**stats, "duracao_s": round(time.time() - t0, 2)}
     logger.info("[sync_tx] concluído %s", final)
     yield {"status": "done", **final}

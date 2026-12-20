@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { mensagemErro } from '../lib/apiError';
 import type { SyncProductsResult } from '../types';
+import { CONCILIACAO_KEY } from './useConciliacao';
 import { CONTA_AZUL_STATUS_KEY } from './useContaAzulStatus';
 import { useEskolareSync } from './useEskolareSync';
 import { useSyncStreamMutation } from './useSyncStreamMutation';
@@ -13,7 +14,7 @@ export const useSyncClientes = () => useSyncStreamMutation(`${BASE}/customers/st
 export const useSyncPedidos = () => useSyncStreamMutation(`${BASE}/orders/stream`, ['orders', 'customers', CONTA_AZUL_STATUS_KEY]);
 export const useSyncPagamentos = () => useSyncStreamMutation(`${BASE}/payments/stream`, ['payments', 'orders', CONTA_AZUL_STATUS_KEY]);
 // Transações: mostram quando cada parcela é sacada (→ baixa automática, RN-02)
-export const useSyncTransacoes = () => useSyncStreamMutation(`${BASE}/transactions/stream`, ['payments', CONTA_AZUL_STATUS_KEY]);
+export const useSyncTransacoes = () => useSyncStreamMutation(`${BASE}/transactions/stream`, ['payments', CONCILIACAO_KEY, CONTA_AZUL_STATUS_KEY]);
 export const useSyncProdutos = () => useEskolareSync<SyncProductsResult>(`${BASE}/products`, ['products']);
 
 /** Passo 1 do Dashboard: baixa tudo, em ordem (pagamentos precisam dos pedidos). Para na primeira falha. */

@@ -64,6 +64,7 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 - [x] Identidades (`/identities`): união de cadastros confirmada pelo usuário
 - [x] Envio real verificado na conta de teste com dados fictícios (receita, parcelas em aberto, recuperação)
 - [x] Transações da Eskolare + baixa automática quando a parcela é sacada (`docs/INTEGRACAO-ESKOLARE.md`)
+- [x] Tela Conciliação (`/conciliacao`): pagamento → parcela → transações, só leitura (`services/conciliacao_eskolare.py`)
 - [ ] Envio dos pedidos reais à conta de teste e conferência
 - [ ] Virada para produção
 
@@ -100,6 +101,7 @@ backend/app/
 │ └── test.py
 ├── api/v1/eskolare.py
 ├── api/v1/conta_azul.py # NOVO (endpoints do CA)
+├── api/v1/conciliacao.py # conciliação Eskolare (só leitura; regras em services/conciliacao_eskolare.py)
 ├── core/security.py
 └── database.py
 ```

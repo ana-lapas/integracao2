@@ -9,6 +9,7 @@ from collections import Counter
 from sqlalchemy import text
 
 from app.database import SessionLocal
+from app.services import conciliacao_eskolare
 from app.services.conta_azul.settings import get_settings
 from . import regras
 
@@ -95,6 +96,7 @@ def reavaliar(ids: list[int] | None = None) -> dict:
                 ON CONFLICT (dedup_key) DO NOTHING
             """), j).rowcount
         s.commit()
+    conciliacao_eskolare.limpar_cache()   # a tela de conciliação mostra status e baixas atualizados
     if contagem.get("VERIFICAR_MANUAL"):
         logger.warning("[baixas] %d parcela(s) para verificar no Conta Azul", contagem["VERIFICAR_MANUAL"])
     return {"baixas_na_fila": novos, "baixas_verificar": contagem.get("VERIFICAR_MANUAL", 0)}

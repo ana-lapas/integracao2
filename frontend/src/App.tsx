@@ -9,6 +9,7 @@ import { CustomersPage } from './pages/Customers';
 import { IdentitiesPage } from './pages/Identities';
 import { OrdersPage } from './pages/Orders';
 import { PaymentsPage } from './pages/Payments';
+import { ConciliacaoPage } from './pages/Conciliacao';
 import { ProductsPage } from './pages/Products';
 import { SettingsPage } from './pages/Settings';
 import { Toaster } from 'sonner';
@@ -51,6 +52,7 @@ export default function App() {
             <Route path="/identities" element={<IdentitiesPage />} />
             <Route path="/orders" element={<OrdersPage />} />
             <Route path="/payments" element={<PaymentsPage />} />
+            <Route path="/conciliacao" element={<ConciliacaoPage />} />
             <Route path="/products" element={<ProductsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
