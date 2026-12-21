@@ -12,7 +12,7 @@ SLUG = "colegio-nossa-senhora-das-gracas-ms"
 
 
 def _order(uid: str, date_updated: str) -> dict:
-    return {"uid": uid, "date_updated": date_updated}
+    return {"uid": uid, "date_updated": date_updated, "order_number": f"N-{uid}"}
 
 
 # 2 páginas, 1 order cada, em ordem decrescente de date_updated (como a API devolve)
@@ -32,11 +32,12 @@ def mocks():
          patch.object(order_sync, "upsert_orders", side_effect=lambda rows, **_: (len(rows), 0)) as upsert, \
          patch.object(order_sync, "_ler_checkpoint", return_value=None) as ler, \
          patch.object(order_sync, "_gravar_checkpoint") as gravar, \
+         patch.object(order_sync, "religar_orfaos") as religar, \
          patch.object(order_sync.time, "sleep"):
         Client.return_value.__enter__.return_value = client
         Settings.return_value.institution_slug = SLUG
         Settings.return_value.env = "production"
-        yield {"client": client, "upsert": upsert, "ler": ler, "gravar": gravar}
+        yield {"client": client, "upsert": upsert, "ler": ler, "gravar": gravar, "religar": religar}
 
 
 def _eventos(stream) -> list[dict]:
@@ -125,3 +126,9 @@ def test_erros_da_pagina_somam_e_falha_inesperada_nao_aborta(mocks):
 
     assert stats["total"] == 2 and stats["inseridos"] == 0 and stats["erros"] == 2
     mocks["gravar"].assert_called_once()
+
+
+def test_cada_pagina_religa_os_payments_daquelas_orders(mocks):
+    order_sync.sync_orders()
+    numeros = [n for chamada in mocks["religar"].call_args_list for n in chamada.args[0]]
+    assert mocks["religar"].call_count == 2 and numeros and all(n.startswith("N-") for n in numeros)

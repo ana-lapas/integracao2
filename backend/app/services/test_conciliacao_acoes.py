@@ -266,3 +266,51 @@ def test_rotas_das_acoes(cliente):
     with patch.object(c, "listar", return_value={"results": []}) as listar:
         cliente.get(f"{BASE}/pagamentos", params={"ca_status": ["ERRO"]})
         assert listar.call_args.kwargs["ca_status"] == ["ERRO"]
+
+
+# --- envio bloqueado: o motivo no lugar do botão (mesma regra do envio) ----------------------------
+PG_OK = {"payment_uid": "p1", "code": "ORD-B-001", "order_number": "ORD-B", "amount": 100, "installments": 1, "date_paid": None,
+         "status": "authorized", "status_envio": "PENDENTE_ENVIO", "mensagem_erro": None, "order_uid": "o1",
+         "order_status": "delivered", "order_envio": "PENDENTE_ENVIO", "no_corte": True,
+         "customer_name": "Maria Souza", "order_date": None, "itens": ["Livro A", "Apostila B"]}
+PARC = {"payment_uid": "p1", "batch_uid": "b", "installment": 1, "batch_number": "SPL-B", "batch_status": "WITHDRAWN",
+        "gross_amount": 100, "commission_amount": 4, "anticipation_amount": 0, "net_amount": 96, "conta_azul_baixa_id": None,
+        "n_tx": 2, "n_venda": 1, "n_comissao": 1, "n_chargeback": 0, "soma_venda": 100, "soma_comissao": 4,
+        "soma_antecipacao": None, "status_envio": "PENDENTE_ENVIO"}
+
+
+@pytest.mark.parametrize("ajuste,motivo", [
+    ({"order_uid": None, "order_status": None}, "pedido ainda não sincronizado"),   # ≈ ORD-64XD5CG-001
+    ({"order_status": "pending"}, "pedido não faturado nem entregue"),
+    ({"no_corte": False}, "pedido anterior à data de corte"),
+])
+def test_envio_bloqueado_vira_motivo_sem_botao(ajuste, motivo):
+    pg = c.montar_pagamentos([PG_OK | ajuste], [PARC], AMB)[0]
+    p = pg["parcelas"][0]
+    assert (p["ca_status"], p["ca_acao"], p["ca_motivo"]) == (c.CA_NAO_ENVIADO, None, motivo)
+    assert pg["envio_bloqueado"] == motivo and pg["pode_enviar"] is False
+
+
+def test_pagamento_apto_tem_botao_e_dados_do_pedido():
+    pg = c.montar_pagamentos([PG_OK], [PARC], AMB)[0]
+    assert pg["parcelas"][0]["ca_acao"] == c.ACAO_ENVIAR and pg["pode_enviar"] and pg["envio_bloqueado"] is None
+    assert pg["customer_name"] == "Maria Souza" and pg["itens"] == ["Livro A", "Apostila B"]
+    assert not {"order_uid", "order_status", "no_corte", "status_envio"} & pg.keys()   # internos não vão para a tela
+
+
+def test_pagamento_ja_enviado_nao_e_bloqueado():
+    pg = c.montar_pagamentos([PG_OK | {"status_envio": "ENVIADO", "order_uid": None, "order_status": None}], [PARC], AMB)[0]
+    assert pg["envio_bloqueado"] is None and pg["parcelas"][0]["ca_status"] == c.CA_EM_ABERTO
+
+
+def test_busca_por_responsavel_e_produto():
+    todos = c.montar_pagamentos([PG_OK], [PARC], AMB)
+    for termo in ("maria", "apostila"):
+        assert len(c.filtrar(todos, termo, None, None)[0]) == 1
+    assert c.filtrar(todos, "joão", None, None)[0] == []
+
+
+def test_entrada_ca_do_pagamento():
+    entradas = [{"payment_uid": "p1", "evento_id": "ev"}, {"payment_uid": "p1", "evento_id": "ev"}, {"payment_uid": "p2", "evento_id": "x"}]
+    assert c._entrada_ca(entradas, "p1") == {"evento_id": "ev", "parcelas": 2}
+    assert c._entrada_ca(entradas, "p9") is None and c._entrada_ca(None, "p1") is None

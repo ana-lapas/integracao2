@@ -20,6 +20,7 @@ from app.database import SessionLocal
 from .client import EskolareClient
 from .customer_sync import MAX_PAGES, PAGE_SIZE, RATE_LIMIT_SLEEP, _sse, mensagem_erro
 from .orders import upsert_orders
+from .payments import religar_orfaos
 from .settings import EskolareSettings
 from .utils import como_utc
 
@@ -92,6 +93,8 @@ def _processar_pagina(results: list[dict[str, Any]], stats: dict, site_slug: str
     stats["total"] += len(results)
     try:
         inseridos, erros = upsert_orders(results, site_slug_padrao=site_slug)
+        # Payment sincronizado antes desta order: liga agora (senão fica órfão e não é enviado)
+        religar_orfaos([o["order_number"] for o in results if o.get("order_number")])
     except Exception:   # falha inesperada fora do repo: conta a página como erro e segue
         logger.exception("[sync_orders] falha ao gravar página (%d orders)", len(results))
         inseridos, erros = 0, len(results)

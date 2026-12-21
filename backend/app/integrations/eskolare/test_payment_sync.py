@@ -42,12 +42,13 @@ def mocks():
          patch.object(payment_sync, "log_erro") as log_erro, \
          patch.object(payment_sync, "_ler_checkpoint", return_value=None) as ler, \
          patch.object(payment_sync, "_gravar_checkpoint") as gravar, \
+         patch.object(payment_sync, "religar_orfaos") as religar, \
          patch.object(payment_sync.time, "sleep"):
         Client.return_value.__enter__.return_value = client
         Settings.return_value.institution_slug = SLUG
         Settings.return_value.env = "production"
         yield {"client": client, "upsert": upsert, "buscar": buscar, "log_erro": log_erro,
-               "ler": ler, "gravar": gravar}
+               "ler": ler, "gravar": gravar, "religar": religar}
 
 
 def _eventos(stream) -> list[dict]:
@@ -153,3 +154,23 @@ def test_falha_inesperada_na_pagina_nao_aborta(mocks):
 
     assert stats["total"] == 2 and stats["inseridos"] == 0 and stats["erros"] == 2
     mocks["gravar"].assert_called_once()
+
+
+def test_religa_orfaos_no_fim_do_sync(mocks):
+    """Payment gravado antes da order fica órfão; o fim do sync liga os que já têm order."""
+    payment_sync.sync_payments()
+    mocks["religar"].assert_called_once_with()
+
+
+def test_religar_orfaos_so_toca_order_uid_nulo():
+    from app.integrations.eskolare import payments
+    with patch.object(payments, "SessionLocal") as sessao:
+        s = sessao.return_value.__enter__.return_value
+        s.execute.return_value.rowcount = 2
+        assert payments.religar_orfaos(["N1", "N2"]) == 2
+        sql, params = str(s.execute.call_args.args[0]), s.execute.call_args.args[1]
+        assert "p.order_uid IS NULL" in sql and "ANY(:nums)" in sql and params == {"nums": ["N1", "N2"]}
+        assert "ANY" not in str(payments.religar_orfaos() or s.execute.call_args.args[0])
+        s.execute.reset_mock()
+        assert payments.religar_orfaos([]) == 0
+        s.execute.assert_not_called()

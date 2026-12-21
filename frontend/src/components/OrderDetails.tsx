@@ -10,6 +10,40 @@ const nomeAluno = (g: OrderGroup) => {
 };
 
 
+/** Alunos e produtos de um pedido (groups). Usado no detalhe do pedido e no painel da conciliação. */
+export function ItensPedido({ groups }: { groups: OrderGroup[] }) {
+  return (
+    <>
+      <section className={ui.secao}>
+        <h3 className={ui.h3}>Alunos ({groups.length})</h3>
+        {groups.length === 0 && <p className="text-[13px]">—</p>}
+        {groups.map(g => (
+          <Campo key={g.uid} label={nomeAluno(g)}>
+            {g.enrollment?.showcase?.grade ?? '—'}{g.enrollment?.showcase?.parent_grade ? ` (${g.enrollment.showcase.parent_grade})` : ''}
+          </Campo>
+        ))}
+      </section>
+
+      <section className={ui.secao}>
+        <h3 className={ui.h3}>Produtos</h3>
+        <div className={ui.tabelaBoxSimples}><table className={ui.tabela}>
+          <thead><tr><th className={ui.thSimples}>Produto</th><th className={ui.thSimples}>Qtd</th><th className={ui.thSimples}>Unitário</th><th className={ui.thSimples}>Aluno</th></tr></thead>
+          <tbody>
+            {groups.flatMap(g => (g.lines ?? []).map(l => (
+              <tr key={l.uid}>
+                <td className={ui.td}>{l.product?.title ?? '—'}</td>
+                <td className={ui.td}>{l.quantity}</td>
+                <td className={ui.td}>{fmtBRL(l.selling_price)}</td>
+                <td className={ui.td}>{nomeAluno(g)}</td>
+              </tr>
+            )))}
+          </tbody>
+        </table></div>
+      </section>
+    </>
+  );
+}
+
 export function Campo({ label, children }: { label: string; children: React.ReactNode }) {
   return <div className="mb-1 text-[13px] tabular-nums"><span className="text-slate-500">{label}:</span> {children ?? '—'}</div>;
 }
@@ -39,32 +73,7 @@ export function OrderDetails({ order, onClose }: { order: EskolareOrder; onClose
           <Campo label="Telefone">{order.customer_phone}</Campo>
         </section>
 
-        <section className={ui.secao}>
-          <h3 className={ui.h3}>Alunos ({groups.length})</h3>
-          {groups.length === 0 && <p className="text-[13px]">—</p>}
-          {groups.map(g => (
-            <Campo key={g.uid} label={nomeAluno(g)}>
-              {g.enrollment?.showcase?.grade ?? '—'}{g.enrollment?.showcase?.parent_grade ? ` (${g.enrollment.showcase.parent_grade})` : ''}
-            </Campo>
-          ))}
-        </section>
-
-        <section className={ui.secao}>
-          <h3 className={ui.h3}>Produtos</h3>
-          <div className={ui.tabelaBoxSimples}><table className={ui.tabela}>
-            <thead><tr><th className={ui.thSimples}>Produto</th><th className={ui.thSimples}>Qtd</th><th className={ui.thSimples}>Unitário</th><th className={ui.thSimples}>Aluno</th></tr></thead>
-            <tbody>
-              {groups.flatMap(g => (g.lines ?? []).map(l => (
-                <tr key={l.uid}>
-                  <td className={ui.td}>{l.product?.title ?? '—'}</td>
-                  <td className={ui.td}>{l.quantity}</td>
-                  <td className={ui.td}>{fmtBRL(l.selling_price)}</td>
-                  <td className={ui.td}>{nomeAluno(g)}</td>
-                </tr>
-              )))}
-            </tbody>
-          </table></div>
-        </section>
+        <ItensPedido groups={groups} />
 
         <section className={ui.secao}>
           <h3 className={ui.h3}>Pagamentos</h3>

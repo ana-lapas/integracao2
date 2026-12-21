@@ -110,3 +110,8 @@ IGNORADO > VERIFICAR > ERRO > ENVIANDO > BAIXADO > EM_ABERTO > NAO_ENVIADO.
 - **Recriar entrada** (RN-17): só com todas as parcelas do pagamento ausentes do CA. Esquece a entrada no banco (JSON do pedido, ids das parcelas, jobs) e chama o envio normal; as baixas das parcelas sacadas entram sozinhas depois. Nada é apagado no CA.
 - Em `CONTA_AZUL_DRY_RUN`, Dar baixa/Reenviar/Recriar respondem 409.
 - Sem link "Ver no CA": não há URL estável e documentada da parcela na interface web do Conta Azul.
+- **Envio recusado:** a tela usa a mesma regra do envio (`sync._motivo_pulado`). Quando o envio recusaria (pedido não sincronizado, não faturado, antes do corte…), a linha mostra o motivo no lugar de [Enviar] e o painel diz o que fazer. O toast do envio lista `código (motivo)` de até 3 pulados.
+
+**Cabeçalho e painel:** o cabeçalho mostra responsável, 1º item (+N), pedido e data do pedido (títulos agregados no SQL, sem trazer o `groups` inteiro). A busca acha também por responsável e produto. [Detalhes] abre o painel com cliente, alunos e produtos (`ItensPedido`, o mesmo do detalhe do pedido), pagamento e situação no Conta Azul.
+
+**Pagamento órfão (corrigido em 2026-12-20):** um pagamento sincronizado antes do seu pedido ficava com `order_uid` nulo para sempre (o sync incremental não o buscava de novo) e o envio o recusava por "pedido ainda não sincronizado". Agora `payments.religar_orfaos` liga esses pagamentos a cada página do sync de pedidos e no fim do sync de pagamentos.

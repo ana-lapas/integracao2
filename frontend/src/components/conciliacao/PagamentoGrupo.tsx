@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { ChevronDown, Upload } from 'lucide-react';
+import { ChevronDown, PanelRight, Upload } from 'lucide-react';
 import { ParcelaLinha } from './ParcelaLinha';
 import { ReconBadge } from './ReconBadge';
 import { chaveParcela } from '../../hooks/useConciliacao';
@@ -42,10 +42,25 @@ export function PagamentoGrupo({ pg, recolhido, onRecolher, onAbrirPainel, estaA
                 {pg.code}
               </button>
             )}
-            <span className="text-[13px] text-slate-500">Pedido <span className={`${ui.num} text-slate-700`}>{pg.order_number ?? '—'}</span></span>
+            {pg.customer_name && <span className="text-[13px] font-medium text-slate-800">{pg.customer_name}</span>}
+            {pg.itens.length > 0 && (
+              <span className="max-w-80 truncate text-[13px] text-slate-600" title={pg.itens.join('\n')}>
+                {pg.itens[0]}{pg.itens.length > 1 && <span className="text-slate-400"> (+{pg.itens.length - 1} {pg.itens.length === 2 ? 'item' : 'itens'})</span>}
+              </span>
+            )}
+            <span className="text-[13px] text-slate-500">
+              Pedido <span className={`${ui.num} text-slate-700`}>{pg.order_number ?? '—'}</span>
+              {pg.order_date && <> de <span className={ui.num}>{new Date(pg.order_date).toLocaleDateString('pt-BR')}</span></>}
+            </span>
             <span className={`${ui.num} text-[13px] font-semibold`}>{fmtBRL(pg.amount)}</span>
             <span className={`${ui.num} text-[13px] text-slate-500`}>{parcelas} {parcelas === 1 ? 'parcela' : 'parcelas'}</span>
             {pg.date_paid && <span className={`${ui.num} text-[13px] text-slate-500`}>pago {fmtDataCurta(pg.date_paid)}</span>}
+            {pg.code && (
+              <button type="button" onClick={() => onAbrirPainel(pg.code!)} aria-label={`Detalhes de ${pg.code}`} title="Detalhes: cliente, itens, pagamento e Conta Azul"
+                className="flex cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 py-0.5 font-sans text-xs text-slate-500 hover:bg-slate-200 hover:text-slate-700">
+                <PanelRight size={14} aria-hidden />Detalhes
+              </button>
+            )}
             <span className="ml-auto flex items-center gap-3">
               {pg.pode_enviar && (
                 <button type="button" disabled={enviando} onClick={() => onEnviarPedido(pg)}

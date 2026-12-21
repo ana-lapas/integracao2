@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { CreditCard } from 'lucide-react';
 import { api } from '../lib/api';
@@ -37,7 +38,8 @@ const FILTROS_VAZIOS: Filtros = { status: [], orderNumber: '', search: '', dateF
 /** Aba de pagamentos: baixar da Eskolare, filtros, ações por linha e envio em massa ao Conta Azul. */
 export function PaymentsPage() {
   const [offset, setOffset] = useState(0);
-  const [filtros, setFiltros] = useState<Filtros>(FILTROS_VAZIOS);
+  const [searchParams] = useSearchParams();   // ?search= vindo de outra tela (ex.: painel da Conciliação)
+  const [filtros, setFiltros] = useState<Filtros>({ ...FILTROS_VAZIOS, search: searchParams.get('search') ?? '' });
   const [aberto, setAberto] = useState<EskolarePayment | null>(null);
   const [editando, setEditando] = useState<string | null>(null);
   const sync = useSyncPagamentos();

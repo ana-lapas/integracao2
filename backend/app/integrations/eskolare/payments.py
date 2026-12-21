@@ -8,7 +8,8 @@ Regras (CLAUDE.md §4 / SPEC_PAYMENTS.md):
 - `amount` = `total` da API; `date_paid` = `auth_date` da API. `captured_amount`
   é salvo à parte (pode ser < total em `partially-charged`).
 - `order_uid` NÃO é resolvido aqui: o orquestrador faz o lookup em lote por
-  página (1 query) e passa o mapa `order_number → order_uid`.
+  página (1 query) e passa o mapa `order_number → order_uid`. Payment que chegou
+  antes da order é religado por `religar_orfaos` (sync de orders e fim do de payments).
 - RN-12: re-sync NUNCA toca em conta_azul_baixa_id/status_envio/tentativas_envio/mensagem_erro.
 """
 import json
@@ -219,3 +220,28 @@ def listar_payments(
         "items": [dict(r) for r in rows],
         "resumo": {"total": sum(por_status.values()), "por_status": por_status, "ultima_sync": ultima_sync},
     }
+
+
+_SQL_RELIGAR = """
+    UPDATE public.eskolare_payments p SET order_uid = o.eskolare_uid
+    FROM public.eskolare_orders o
+    WHERE p.order_uid IS NULL AND p.order_number = o.order_number {filtro}
+"""
+
+
+def religar_orfaos(order_numbers: list[str] | None = None) -> int:
+    """Liga payments sem order_uid à order que chegou depois. Idempotente: só toca order_uid NULL.
+
+    Sem isto, um payment sincronizado antes da sua order ficava órfão para sempre: o sync
+    incremental não busca de novo um payment que não mudou (e o envio o recusava por
+    "pedido ainda não sincronizado"). `order_numbers`: só essas orders (1 página do sync).
+    """
+    if order_numbers is not None and not order_numbers:
+        return 0
+    filtro = "AND o.order_number = ANY(:nums)" if order_numbers is not None else ""
+    with SessionLocal() as s:
+        n = s.execute(text(_SQL_RELIGAR.format(filtro=filtro)), {"nums": order_numbers}).rowcount
+        s.commit()
+    if n:
+        logger.info("[payments] %d payment(s) religado(s) à order", n)
+    return n

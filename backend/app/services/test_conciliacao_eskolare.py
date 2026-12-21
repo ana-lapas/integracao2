@@ -187,7 +187,7 @@ def test_calculo_invalidado_no_meio_nao_fica_valido(base_limpa):
 
 def test_contexto_calcula_a_divergencia():
     c.limpar_cache()
-    linha = {"code": "ORD-X-001", "amount": D("100.00"), "soma_bruto": D("99.50"), "soma_liquido": D("95.00")}
+    linha = {"code": "ORD-X-001", "payment_uid": "p1", "amount": D("100.00"), "soma_bruto": D("99.50"), "soma_liquido": D("95.00")}
     sessao = MagicMock()
     sessao.__enter__.return_value.execute.return_value.mappings.return_value.first.return_value = linha
     with patch.object(c, "SessionLocal", return_value=sessao):

@@ -1,6 +1,6 @@
 import { Landmark, LoaderCircle, RotateCw, Upload } from 'lucide-react';
 import { Badge } from '../ui';
-import { ACAO_CA, CA } from '../../lib/conciliacao';
+import { ACAO_CA, CA, dicaBloqueio } from '../../lib/conciliacao';
 import type { ParcelaConciliacao } from '../../types';
 
 const ICONE = { enviar: Upload, baixar: Landmark, reenviar: RotateCw };
@@ -11,11 +11,16 @@ interface Props { p: ParcelaConciliacao; ocupada: boolean; onAcao: (p: ParcelaCo
 export function ContaAzulCelula({ p, ocupada, onAcao }: Props) {
   const { label, tom, dica } = CA[p.ca_status] ?? { label: p.ca_status, tom: 'cinza' as const, dica: '' };
   const enviando = ocupada || p.ca_status === 'ENVIANDO';
+  const bloqueado = p.ca_status === 'NAO_ENVIADO' && !p.ca_acao && !!p.ca_motivo;
   return (
     <span className="flex items-center gap-2">
       <Badge tom={enviando ? 'azul' : tom} icone={enviando ? LoaderCircle : undefined} title={p.ca_motivo ?? dica}>
         {enviando ? 'Enviando' : label}
       </Badge>
+      {bloqueado && (() => {   // o envio recusaria: o motivo no lugar do botão
+        const d = dicaBloqueio(p.ca_motivo!);
+        return <span className="text-xs text-slate-500" title={`${p.ca_motivo}. ${d.fazer}`}>{d.curto}</span>;
+      })()}
       {p.ca_acao && !enviando && (() => {
         const Icone = ICONE[p.ca_acao];
         return (

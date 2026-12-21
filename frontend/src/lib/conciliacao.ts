@@ -30,6 +30,16 @@ export const CA: Record<CaStatus, { label: string; tom: Tom; dica: string }> = {
   IGNORADO:    { label: 'Ignorado',    tom: 'cinza',    dica: 'Não vai para o Conta Azul' },
 };
 
+/** Motivo do envio recusado (backend: sync._motivo_pulado) → o que fazer. */
+export const DICA_BLOQUEIO: Record<string, { curto: string; fazer: string }> = {
+  'pedido ainda não sincronizado':       { curto: 'pedido não sincronizado', fazer: 'Sincronize a Eskolare em Pedidos e depois em Pagamentos.' },
+  'pedido não faturado nem entregue':    { curto: 'pedido não faturado',     fazer: 'Só vão ao Conta Azul pedidos faturados ou entregues. Aguarde a Eskolare faturar.' },
+  'pedido anterior à data de corte':     { curto: 'antes do corte',          fazer: 'Pedidos anteriores à data de corte não são enviados.' },
+  'pagamento não autorizado':            { curto: 'não autorizado',          fazer: 'Só pagamentos autorizados viram entrada no Conta Azul.' },
+  'precisa de verificação manual no Conta Azul': { curto: 'verificar no CA', fazer: 'Confira este pedido no Conta Azul antes de enviar.' },
+};
+export const dicaBloqueio = (motivo: string) => DICA_BLOQUEIO[motivo] ?? { curto: motivo, fazer: motivo };
+
 export const ACAO_CA: Record<AcaoCa, string> = { enviar: 'Enviar', baixar: 'Dar baixa', reenviar: 'Reenviar' };
 
 /** Colunas da tabela (cabeçalho do pagamento e expansão ocupam todas). */

@@ -24,7 +24,7 @@ from .customer_sync import MAX_PAGES, PAGE_SIZE, RATE_LIMIT_SLEEP, _sse, mensage
 from .order_sync import CURSOR_MARGEM, _filtrar_pelo_cursor
 from .order_sync import _gravar_checkpoint as _gravar_checkpoint_generico
 from .order_sync import _ler_checkpoint as _ler_checkpoint_generico
-from .payments import _sem_sensiveis, upsert_payments
+from .payments import _sem_sensiveis, religar_orfaos, upsert_payments
 from .settings import EskolareSettings
 from .utils import log_erro
 
@@ -62,7 +62,7 @@ def _registrar_orders_nao_encontradas(payments: list[dict], order_uids: dict[str
     """Loga cada payment cujo order_number não existe em eskolare_orders.
 
     Caso esperado só se o sync de orders estiver atrasado: o payment é gravado
-    mesmo assim (order_uid NULL) e o vínculo entra num re-sync futuro.
+    mesmo assim (order_uid NULL) e é religado quando a order chegar (religar_orfaos).
     """
     sem_order = [p for p in payments if p.get("uid") and p.get("order_number") not in order_uids]
     for p in sem_order:
@@ -154,6 +154,7 @@ def _sync_eventos() -> Iterator[dict]:
         else:
             logger.warning("[sync_payments] MAX_PAGES=%d atingido; sync incompleto", MAX_PAGES)
 
+    religar_orfaos()   # órfãos antigos cuja order já existe (o upsert só liga os da página)
     _gravar_checkpoint(inicio)
     final = {"total": stats["total"], "inseridos": stats["inseridos"], "erros": stats["erros"],
              "sem_order": stats["sem_order"], "duracao_s": round(time.time() - t0, 2)}

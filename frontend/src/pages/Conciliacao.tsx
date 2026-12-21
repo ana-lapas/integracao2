@@ -48,7 +48,7 @@ export function ConciliacaoPage() {
             {acoes.enviando && <Progresso progress={acoes.progress} rotulo="Enviando ao Conta Azul…" />}
           </FaixaKpis>
         </div>}>
-        <CampoBusca valor={c.texto} placeholder="pagamento, pedido ou batch" onChange={c.setTexto} />
+        <CampoBusca valor={c.texto} placeholder="pagamento, pedido, batch, responsável ou produto" onChange={c.setTexto} />
         <span className="text-[13px] text-slate-500">Na Eskolare:</span>
         {Object.entries(BATCH_STATUS).map(([valor, { label }]) => (
           <Chip key={valor} ativo={batch.includes(valor)} onClick={() => c.mudar({ batch: alternar(batch, valor) })}>{label}</Chip>

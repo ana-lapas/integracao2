@@ -119,6 +119,8 @@ def ca_status_parcela(p: Mapping[str, Any], pg: Mapping[str, Any], ambiente: str
         sacada = p.get("batch_status") in STATUS_SACADO and not p.get("n_chargeback")
         return CA_EM_ABERTO, motivo, ACAO_BAIXAR if sacada else None
     # Não enviado: só pagamento autorizado e parcela não estornada viram entrada (RN-01, RN-09)
+    if pg.get("envio_bloqueado"):   # o envio recusaria (mesma regra do envio): motivo no lugar do botão
+        return CA_NAO_ENVIADO, pg["envio_bloqueado"], None
     pode_enviar = pg.get("status") == "authorized" and p.get("batch_status") != "REVERTED"
     return CA_NAO_ENVIADO, motivo, ACAO_ENVIAR if pode_enviar else None
 
@@ -196,8 +198,16 @@ def limpar_cache(suave: bool = False) -> None:
 # ficam fora: não há dinheiro a conciliar.
 _SQL_PAGAMENTOS = text("""
     SELECT p.eskolare_uid::text AS payment_uid, p.code, p.order_number, p.amount, p.installments, p.date_paid,
-           p.status, p.status_envio, p.mensagem_erro
+           p.status, p.status_envio, p.mensagem_erro, p.order_uid,
+           o.customer_name, o.date_created AS order_date,
+           o.status AS order_status, o.status_envio AS order_envio, o.date_created >= :corte AS no_corte,
+           -- Só os títulos dos produtos: o JSON `groups` inteiro (imagens, etc.) pesaria na transferência
+           ARRAY(SELECT DISTINCT l->'product'->>'title'
+                 FROM jsonb_array_elements(COALESCE(o.groups, '[]'::jsonb)) g,
+                      jsonb_array_elements(COALESCE(g->'lines', '[]'::jsonb)) l
+                 WHERE l->'product'->>'title' IS NOT NULL) AS itens
     FROM public.eskolare_payments p
+    LEFT JOIN public.eskolare_orders o ON o.eskolare_uid = p.order_uid
     WHERE p.status = 'authorized' OR EXISTS (SELECT 1 FROM public.eskolare_batches b WHERE b.payment_uid = p.eskolare_uid)
     ORDER BY p.date_paid DESC NULLS LAST, p.code
 """)
@@ -237,10 +247,27 @@ _CAMPOS_PARCELA = ("batch_uid", "installment", "batch_number", "batch_status", "
                    "anticipation_amount", "net_amount", "conta_azul_baixa_id", "data_saque")
 
 
+def envio_bloqueado(pg: Mapping[str, Any]) -> str | None:
+    """Por que o envio recusaria este pagamento ainda não enviado (None = pode ir ou já foi).
+
+    É a MESMA função do envio (sync._motivo_pulado): a tela nunca oferece um [Enviar] que vai ser recusado.
+    """
+    if pg.get("status_envio") not in (None, "PENDENTE_ENVIO", "ERRO") or "order_status" not in pg:
+        return None
+    from app.services.conta_azul.sync import _motivo_pulado   # aqui: sync → baixas.fila → este módulo
+    return _motivo_pulado({**pg, "no_corte": bool(pg.get("no_corte"))})
+
+
+_INTERNOS_PAGAMENTO = ("status", "status_envio", "mensagem_erro", "order_uid", "order_status", "order_envio", "no_corte")
+
+
 def montar_pagamentos(pagamentos: Iterable[Mapping[str, Any]], parcelas: Iterable[Mapping[str, Any]],
                       ambiente: str = "") -> list[dict]:
     """Pagamentos + parcelas → pagamentos com as parcelas dentro, já classificados (ordem dos pagamentos mantida)."""
     por_uid = {p["payment_uid"]: {**p, "parcelas": []} for p in pagamentos}
+    for pg in por_uid.values():
+        pg["envio_bloqueado"] = envio_bloqueado(pg)
+        pg["itens"] = list(pg.get("itens") or [])
     for r in parcelas:
         pg = por_uid.get(r["payment_uid"])
         if pg is None:
@@ -254,9 +281,9 @@ def montar_pagamentos(pagamentos: Iterable[Mapping[str, Any]], parcelas: Iterabl
         pg["recon_status"] = recon_pagamento(pg["installments"], pg["amount"], pg["parcelas"])
         # [Enviar pedido] no cabeçalho: o envio é do pagamento inteiro (1 entrada com N parcelas, RN-03)
         sem_parcelas = not pg["parcelas"] and pg.get("status") == "authorized" \
-            and pg.get("status_envio") in (None, "PENDENTE_ENVIO", "ERRO")
+            and pg.get("status_envio") in (None, "PENDENTE_ENVIO", "ERRO") and not pg["envio_bloqueado"]
         pg["pode_enviar"] = sem_parcelas or any(p["ca_acao"] == ACAO_ENVIAR for p in pg["parcelas"])
-        for campo in ("status", "status_envio", "mensagem_erro"):   # internos: a linha já mostra o ca_status
+        for campo in _INTERNOS_PAGAMENTO:   # internos: a linha já mostra o ca_status
             pg.pop(campo, None)
     return list(por_uid.values())
 
@@ -266,7 +293,7 @@ def _todos() -> list[dict]:
 
     def calcular() -> list[dict]:
         with SessionLocal() as s:
-            pagamentos = s.execute(_SQL_PAGAMENTOS).mappings().all()
+            pagamentos = s.execute(_SQL_PAGAMENTOS, {"corte": get_settings().data_corte}).mappings().all()
             parcelas = s.execute(_SQL_PARCELAS, {"ambiente": ambiente}).mappings().all()
         return montar_pagamentos(pagamentos, parcelas, ambiente)
     return _base_em_cache(calcular)
@@ -281,7 +308,8 @@ def filtrar(pagamentos: list[dict], busca: str | None, recon_status: list[str] |
     termo = (busca or "").strip().lower()
 
     def casa_busca(pg: dict) -> bool:
-        campos = [pg["code"], pg["order_number"], *(p["batch_number"] for p in pg["parcelas"])]
+        campos = [pg["code"], pg["order_number"], pg.get("customer_name"), *pg.get("itens", ()),
+                  *(p["batch_number"] for p in pg["parcelas"])]
         return not termo or any(termo in (c or "").lower() for c in campos)
 
     def casa_batch(pg: dict) -> bool:
@@ -314,14 +342,27 @@ def listar(busca: str | None = None, recon_status: list[str] | None = None, batc
             "kpis_ca": dict(kpis_ca), "total_parcelas": sum(kpis_ca.values())}
 
 
+def _entrada_ca(entradas: list | None, payment_uid: str) -> dict | None:
+    """Entrada deste pagamento no Conta Azul (o JSON do pedido tem as de todos os pagamentos)."""
+    minhas = [e for e in entradas or [] if e.get("payment_uid") == payment_uid]
+    if not minhas:
+        return None
+    return {"evento_id": minhas[0].get("evento_id"), "parcelas": len(minhas)}
+
+
 def contexto_pagamento(code: str) -> dict | None:
-    """Painel lateral: cliente, forma, datas e a divergência entre a soma das parcelas e o total."""
+    """Painel lateral: cliente, itens do pedido (alunos e produtos), forma, datas, divergência e Conta Azul.
+
+    Só aqui vem o `groups` inteiro do pedido (1 pedido; na lista seria pesado demais).
+    """
     def calcular() -> dict | None:
         with SessionLocal() as s:
             r = s.execute(text("""
                 SELECT p.eskolare_uid::text AS payment_uid, p.code, p.order_number, p.amount, p.installments,
-                       p.payment_method, p.date_paid, p.due_date, p.status,
-                       o.customer_name, o.customer_cpf,
+                       p.payment_method, p.date_paid, p.due_date, p.status, p.status_envio, p.mensagem_erro, p.order_uid,
+                       o.customer_name, o.customer_cpf, o.customer_email, o.groups,
+                       o.date_created AS order_date, o.status AS order_status, o.status_envio AS order_envio,
+                       o.date_created >= :corte AS no_corte, o.conta_azul_parcelas,
                        COALESCE(SUM(b.gross_amount), 0) AS soma_bruto, COALESCE(SUM(b.net_amount), 0) AS soma_liquido,
                        COUNT(b.id) AS n_parcelas
                 FROM public.eskolare_payments p
@@ -330,12 +371,17 @@ def contexto_pagamento(code: str) -> dict | None:
                 WHERE p.code = :code
                 GROUP BY p.id, o.id
                 LIMIT 1
-            """), {"code": code}).mappings().first()
+            """), {"code": code, "corte": get_settings().data_corte}).mappings().first()
         if r is None:
             return None
         d = dict(r)
         # O número cru; o front decide mostrar ±0,01 como ok
         d["divergencia_valor"] = _dec(d["soma_bruto"]) - _dec(d["amount"])
+        d["envio_bloqueado"] = envio_bloqueado(d)
+        d["entrada_ca"] = _entrada_ca(d.pop("conta_azul_parcelas", None), d["payment_uid"])
+        d["groups"] = d.get("groups") or []
+        for campo in ("order_uid", "order_envio", "no_corte"):
+            d.pop(campo, None)
         return d
     return _em_cache(("pagamento", code), calcular)
 

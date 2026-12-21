@@ -256,6 +256,8 @@ export interface PagamentoConciliacao {
   amount: Money; installments: number | null; date_paid: string | null;
   recon_status: ReconStatus; parcelas: ParcelaConciliacao[];
   pode_enviar: boolean;   // [Enviar pedido]: o envio é do pagamento inteiro (1 entrada com N parcelas)
+  envio_bloqueado: string | null;   // por que o envio recusaria (mesma regra do envio); null = pode ir
+  customer_name: string | null; order_date: string | null; itens: string[];   // do pedido, para reconhecer a linha
 }
 
 export interface ConciliacaoPage {
@@ -270,6 +272,9 @@ export interface ContextoPagamento {
   payment_method: { name?: string; group?: string } | null;
   customer_name: string | null; customer_cpf: string | null;
   soma_bruto: Money; soma_liquido: Money; n_parcelas: number; divergencia_valor: Money;
+  customer_email: string | null; order_date: string | null; order_status: string | null; groups: OrderGroup[];
+  status_envio: string | null; mensagem_erro: string | null; envio_bloqueado: string | null;
+  entrada_ca: { evento_id: string | null; parcelas: number } | null;
 }
 
 export interface TransacaoEskolare {
