@@ -116,6 +116,21 @@ IGNORADO > VERIFICAR > ERRO > ENVIANDO > BAIXADO > EM_ABERTO > NAO_ENVIADO.
 
 **Pagamento órfão (corrigido em 2026-12-20):** um pagamento sincronizado antes do seu pedido ficava com `order_uid` nulo para sempre (o sync incremental não o buscava de novo) e o envio o recusava por "pedido ainda não sincronizado". Agora `payments.religar_orfaos` liga esses pagamentos a cada página do sync de pedidos e no fim do sync de pagamentos.
 
+**Tela agrupada (SPEC_UI_CONCILIACAO.md):**
+- **Linhas:** cada linha é um GRUPO de parcelas consecutivas iguais. Mesmo batch, mesma situação, e bruto, taxa e líquido a ±R$ 0,01: o arredondamento das parcelas não separa grupos, e o tooltip mostra as diferenças. O agrupamento é `agruparParcelas` em `frontend/src/lib/conciliacao.ts`, com testes Vitest.
+- **Saque e liquidação** ficam na linha do grupo (intervalo de datas; vários saques aparecem como "N saques").
+- **Expandir o grupo** busca as transações de todas as parcelas dele numa só chamada (`GET /parcelas/{batch_uid}/transacoes?installment=…`), e só quando ele é aberto.
+- **Coluna única "Situação / Próximo passo":** é o estado consolidado (`conciliacao_eskolare.estado_parcela`, fonte única), com no máximo 1 botão por grupo.
+  - Ordem de prioridade: VERIFICAR > APAGADA > ERRO_CA > DIVERGENTE > PRONTO_BAIXA > PRONTO_ENVIO > PROCESSANDO > BLOQUEADO > AGUARDANDO_SAQUE > AGUARDANDO_LIBERACAO > ESTORNADO > CONCLUIDO.
+  - A lista vem ordenada pela pior parcela de cada pagamento; a faixa do topo conta parcelas por estado e filtra (`?estado=`).
+  - `?ca=`, `?recon=` e `?batch=` continuam valendo.
+- **Botões:**
+  - [Criar entrada no CA]: o pagamento ainda não foi enviado. É o envio normal e vale com a parcela em qualquer status na Eskolare.
+  - [Dar baixa]: só com a parcela SACADA e a entrada já criada. Num grupo, faz 1 baixa por parcela, pelo endpoint de sempre.
+  - [Reenviar]: erro técnico.
+  - [Recriar entrada]: parcela apagada no CA; o recriar confere no CA antes (RN-17).
+- **`batch_number` repetido nas parcelas é dado real, não bug:** a Eskolare tem 1 batch por pagamento. Conferido em 2026-12-26: 559 batches = 559 pagamentos = 559 números, e nenhum `batch_uid` com dois números nas transações cruas.
+
 ## Cron da conciliação (`backend/app/cron/conciliacao.py`)
 Spec: `SPEC_CRON_CONCILIACAO.md`. Roda o pipeline inteiro sem ninguém clicar, chamando as MESMAS funções da tela:
 

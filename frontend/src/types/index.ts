@@ -232,9 +232,16 @@ export interface ParcelaConciliacao {
   batch_status: string;                 // PENDING | AVAILABLE | WITHDRAWN | COMPLETED | REVERTED
   gross_amount: Money; commission_amount: Money; anticipation_amount: Money; net_amount: Money;
   conta_azul_baixa_id: string | null; data_saque: string | null;
+  withdrawal_code: string | null; data_liquidacao: string | null;   // saque e liquidação, no nível do grupo
   recon_status: ReconStatus;
   ca_status: CaStatus; ca_motivo: string | null; ca_acao: AcaoCa | null; job_id: number | null;
+  estado: EstadoConciliacao;            // coluna única "Situação / Próximo passo" (backend: estado_parcela)
 }
+
+/** Estado consolidado da parcela, na ordem de prioridade da tela (backend: ESTADOS). */
+export type EstadoConciliacao =
+  | 'VERIFICAR' | 'APAGADA' | 'ERRO_CA' | 'DIVERGENTE' | 'PRONTO_BAIXA' | 'PRONTO_ENVIO' | 'PROCESSANDO'
+  | 'BLOQUEADO' | 'AGUARDANDO_SAQUE' | 'AGUARDANDO_LIBERACAO' | 'ESTORNADO' | 'CONCLUIDO';
 
 /** Situação da parcela no Conta Azul (derivada no backend, services/conciliacao_eskolare.py). */
 export type CaStatus = 'NAO_ENVIADO' | 'ENVIANDO' | 'EM_ABERTO' | 'BAIXADO' | 'ERRO' | 'VERIFICAR' | 'IGNORADO';
@@ -253,8 +260,10 @@ export interface JobBaixa {
 
 export interface PagamentoConciliacao {
   payment_uid: string; code: string | null; order_number: string | null;
-  amount: Money; installments: number | null; date_paid: string | null;
+  amount: Money; installments: number | null; installment_amount: Money; date_paid: string | null;
   recon_status: ReconStatus; parcelas: ParcelaConciliacao[];
+  progresso: Partial<Record<EstadoConciliacao, number>>;   // parcelas por estado (linha de progresso)
+  prioridade: number;                                       // a pior parcela: define a ordem da lista
   pode_enviar: boolean;   // [Enviar pedido]: o envio é do pagamento inteiro (1 entrada com N parcelas)
   envio_bloqueado: string | null;   // por que o envio recusaria (mesma regra do envio); null = pode ir
   customer_name: string | null; order_date: string | null; itens: string[];   // do pedido, para reconhecer a linha
@@ -263,7 +272,8 @@ export interface PagamentoConciliacao {
 export interface ConciliacaoPage {
   results: PagamentoConciliacao[]; total: number;
   kpis: Partial<Record<ReconStatus, number>>; total_sem_filtro: number;
-  kpis_ca: Partial<Record<CaStatus, number>>; total_parcelas: number;   // parcelas, antes do filtro ?ca=
+  kpis_estado: Partial<Record<EstadoConciliacao, number>>; total_parcelas: number;   // parcelas, antes do filtro ?estado=
+  kpis_ca: Partial<Record<CaStatus, number>>;   // deep links ?ca= antigos
 }
 
 export interface ContextoPagamento {

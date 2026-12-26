@@ -18,11 +18,12 @@ def listar_pagamentos(
     recon_status: list[str] | None = Query(None),
     batch_status: list[str] | None = Query(None),
     ca_status: list[str] | None = Query(None),
+    estado: list[str] | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> dict:
     """Pagamentos com as parcelas dentro e o status de conciliação de cada nível. Cache de 60 s."""
-    return conciliacao.listar(busca=busca, recon_status=recon_status, batch_status=batch_status, ca_status=ca_status,
+    return conciliacao.listar(busca=busca, recon_status=recon_status, batch_status=batch_status, ca_status=ca_status, estado=estado,
                               offset=offset, limit=limit)
 
 
@@ -33,6 +34,12 @@ def contexto_pagamento(code: str) -> dict:
     if contexto is None:
         raise HTTPException(404, "Pagamento não encontrado.")
     return contexto
+
+
+@router.get("/parcelas/{batch_uid}/transacoes")
+def transacoes_grupo(batch_uid: UUID, installment: list[int] = Query(..., min_length=1, max_length=60)) -> dict:
+    """Transações das parcelas de um grupo, numa chamada (expansão lazy). {"results": {"1": [...], "2": [...]}}."""
+    return {"results": conciliacao.transacoes_parcelas(str(batch_uid), installment)}
 
 
 @router.get("/parcelas/{batch_uid}/{installment}/transacoes")

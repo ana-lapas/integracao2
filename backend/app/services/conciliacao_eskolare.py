@@ -126,6 +126,44 @@ def ca_status_parcela(p: Mapping[str, Any], pg: Mapping[str, Any], ambiente: str
 
 
 # --- cache em memória (sem Redis) ------------------------------------------------------------
+# --- estado consolidado: a coluna "Situação / Próximo passo" (SPEC_UI_CONCILIACAO §2.3) ----------
+# Uma fonte só: junta Eskolare (batch_status), Conta Azul (ca_status/ca_acao) e valores (recon_status).
+# A ordem desta tupla é a PRIORIDADE da tela: problemas e ações primeiro, concluídos por último.
+ESTADOS = ("VERIFICAR", "APAGADA", "ERRO_CA", "DIVERGENTE", "PRONTO_BAIXA", "PRONTO_ENVIO", "PROCESSANDO",
+           "BLOQUEADO", "AGUARDANDO_SAQUE", "AGUARDANDO_LIBERACAO", "ESTORNADO", "CONCLUIDO")
+PRIORIDADE = {e: i for i, e in enumerate(ESTADOS)}
+_RECON_DIVERGENTE = (DIVERGENTE_VALOR, DIVERGENTE_TAXA, NET_INCONSISTENTE, TX_INCOMPLETAS)
+# Baixa recusada porque a parcela sumiu do CA (404 do worker ou o diagnóstico do Reenviar, RN-17)
+_SINAIS_APAGADA = ("apagada no conta azul", "http 404", "parcela não encontrada")
+
+
+def estado_parcela(p: Mapping[str, Any]) -> str:
+    """Estado consolidado de uma parcela já classificada (recon_status, ca_status, ca_acao, ca_motivo)."""
+    ca, recon = p.get("ca_status"), p.get("recon_status")
+    if recon == CHARGEBACK or ca == CA_VERIFICAR:           # RN-15: decisão humana no CA
+        return "VERIFICAR"
+    if ca == CA_ERRO:
+        motivo = (p.get("ca_motivo") or "").lower()
+        return "APAGADA" if any(s in motivo for s in _SINAIS_APAGADA) else "ERRO_CA"
+    if recon in _RECON_DIVERGENTE:                          # valores não batem: conferir antes de qualquer ação
+        return "DIVERGENTE"
+    if p.get("batch_status") == "REVERTED" or ca == CA_IGNORADO:
+        return "ESTORNADO"
+    if ca == CA_ENVIANDO:
+        return "PROCESSANDO"
+    if ca == CA_BAIXADO:
+        return "CONCLUIDO"
+    if p.get("ca_acao") == ACAO_BAIXAR:                     # sacada + entrada criada (RN-02)
+        return "PRONTO_BAIXA"
+    if p.get("ca_acao") == ACAO_ENVIAR:                     # entrada ainda não existe; vale em qualquer status
+        return "PRONTO_ENVIO"
+    if ca == CA_NAO_ENVIADO and p.get("ca_motivo"):         # o envio recusaria (envio_bloqueado)
+        return "BLOQUEADO"
+    if p.get("batch_status") == "AVAILABLE":
+        return "AGUARDANDO_SAQUE"
+    return "AGUARDANDO_LIBERACAO"
+
+
 T = TypeVar("T")
 _cache: dict[tuple, tuple[float, Any]] = {}
 _trava = threading.Lock()
@@ -198,7 +236,7 @@ def limpar_cache(suave: bool = False) -> None:
 # ficam fora: não há dinheiro a conciliar.
 _SQL_PAGAMENTOS = text("""
     SELECT p.eskolare_uid::text AS payment_uid, p.code, p.order_number, p.amount, p.installments, p.date_paid,
-           p.status, p.status_envio, p.mensagem_erro, p.order_uid,
+           p.installment_amount, p.status, p.status_envio, p.mensagem_erro, p.order_uid,
            o.customer_name, o.date_created AS order_date,
            o.status AS order_status, o.status_envio AS order_envio, o.date_created >= :corte AS no_corte,
            -- Só os títulos dos produtos: o JSON `groups` inteiro (imagens, etc.) pesaria na transferência
@@ -229,6 +267,7 @@ _SQL_PARCELAS = text("""
     SELECT b.payment_uid::text AS payment_uid, b.eskolare_uid::text AS batch_uid, b.installment, b.batch_number,
            b.batch_status, b.gross_amount, b.commission_amount, b.anticipation_amount, b.net_amount,
            b.conta_azul_baixa_id, b.conta_azul_ambiente, b.status_envio, b.mensagem_erro, b.data_saque,
+           b.withdrawal_code, b.data_liquidacao,
            j.id AS job_id, j.status AS job_status, j.ultimo_erro AS job_erro,
            tx.n_tx, tx.n_venda, tx.n_comissao, tx.n_chargeback, tx.soma_venda, tx.soma_comissao, tx.soma_antecipacao
     FROM public.eskolare_batches b
@@ -244,7 +283,8 @@ _SQL_PARCELAS = text("""
 
 # O que vai para o front em cada parcela (os agregados das transações só servem para classificar)
 _CAMPOS_PARCELA = ("batch_uid", "installment", "batch_number", "batch_status", "gross_amount", "commission_amount",
-                   "anticipation_amount", "net_amount", "conta_azul_baixa_id", "data_saque")
+                   "anticipation_amount", "net_amount", "conta_azul_baixa_id", "data_saque",
+                   "withdrawal_code", "data_liquidacao")
 
 
 def envio_bloqueado(pg: Mapping[str, Any]) -> str | None:
@@ -276,6 +316,7 @@ def montar_pagamentos(pagamentos: Iterable[Mapping[str, Any]], parcelas: Iterabl
         parcela["recon_status"] = recon_parcela(r)
         parcela["ca_status"], parcela["ca_motivo"], parcela["ca_acao"] = ca_status_parcela(r, pg, ambiente)
         parcela["job_id"] = r.get("job_id")
+        parcela["estado"] = estado_parcela(parcela)
         pg["parcelas"].append(parcela)
     for pg in por_uid.values():
         pg["recon_status"] = recon_pagamento(pg["installments"], pg["amount"], pg["parcelas"])
@@ -283,6 +324,10 @@ def montar_pagamentos(pagamentos: Iterable[Mapping[str, Any]], parcelas: Iterabl
         sem_parcelas = not pg["parcelas"] and pg.get("status") == "authorized" \
             and pg.get("status_envio") in (None, "PENDENTE_ENVIO", "ERRO") and not pg["envio_bloqueado"]
         pg["pode_enviar"] = sem_parcelas or any(p["ca_acao"] == ACAO_ENVIAR for p in pg["parcelas"])
+        # Linha de progresso do cabeçalho e a ordem da lista (a pior parcela decide)
+        pg["progresso"] = dict(Counter(p["estado"] for p in pg["parcelas"]))
+        estados = [p["estado"] for p in pg["parcelas"]] or (["PRONTO_ENVIO"] if sem_parcelas else [])
+        pg["prioridade"] = min((PRIORIDADE[e] for e in estados), default=len(ESTADOS))
         for campo in _INTERNOS_PAGAMENTO:   # internos: a linha já mostra o ca_status
             pg.pop(campo, None)
     return list(por_uid.values())
@@ -300,7 +345,8 @@ def _todos() -> list[dict]:
 
 
 def filtrar(pagamentos: list[dict], busca: str | None, recon_status: list[str] | None,
-            batch_status: list[str] | None, ca_status: list[str] | None = None) -> tuple[list[dict], Counter]:
+            batch_status: list[str] | None, ca_status: list[str] | None = None,
+            estado: list[str] | None = None) -> tuple[list[dict], Counter]:
     """Aplica busca e filtros. KPIs contam ANTES do filtro de recon_status (os números são o filtro).
 
     `ca_status`: pagamentos com ALGUMA parcela nesse estado do Conta Azul (ex.: achar todo ERRO).
@@ -318,7 +364,10 @@ def filtrar(pagamentos: list[dict], busca: str | None, recon_status: list[str] |
     def casa_ca(pg: dict) -> bool:
         return not ca_status or any(p["ca_status"] in ca_status for p in pg["parcelas"])
 
-    base = [pg for pg in pagamentos if casa_busca(pg) and casa_batch(pg) and casa_ca(pg)]
+    def casa_estado(pg: dict) -> bool:   # pagamentos com ALGUMA parcela no estado (o número da faixa é por parcela)
+        return not estado or any(p["estado"] in estado for p in pg["parcelas"])
+
+    base = [pg for pg in pagamentos if casa_busca(pg) and casa_batch(pg) and casa_ca(pg) and casa_estado(pg)]
     kpis = Counter(pg["recon_status"] for pg in base)
     if recon_status:
         # Vale o status do pagamento OU de alguma parcela (ex.: achar todo CHARGEBACK)
@@ -328,18 +377,25 @@ def filtrar(pagamentos: list[dict], busca: str | None, recon_status: list[str] |
 
 
 def listar(busca: str | None = None, recon_status: list[str] | None = None, batch_status: list[str] | None = None,
-           offset: int = 0, limit: int = 50, ca_status: list[str] | None = None) -> dict:
+           offset: int = 0, limit: int = 50, ca_status: list[str] | None = None,
+           estado: list[str] | None = None) -> dict:
     """Página de PAGAMENTOS (cada um com todas as parcelas): um pagamento nunca fica dividido entre páginas.
 
-    `kpis_ca`: PARCELAS por estado no Conta Azul (a ação é por parcela), contadas antes do filtro `ca_status`.
+    Ordem: prioridade (problemas e ações primeiro, concluídos por último) e, dentro dela, os mais recentes.
+    `kpis_estado`: PARCELAS por estado consolidado, contadas antes do filtro `estado` (a faixa é o filtro).
+    `kpis_ca`: idem por estado no Conta Azul (deep links `?ca=` antigos).
     """
     todos = _todos()
-    achados, kpis = filtrar(todos, busca, recon_status, batch_status, ca_status)
-    sem_ca, _ = filtrar(todos, busca, recon_status, batch_status)
+    achados, kpis = filtrar(todos, busca, recon_status, batch_status, ca_status, estado)
+    sem_estado, _ = filtrar(todos, busca, recon_status, batch_status, ca_status)
+    sem_ca, _ = filtrar(todos, busca, recon_status, batch_status, None, estado)
+    kpis_estado = Counter(p["estado"] for pg in sem_estado for p in pg["parcelas"])
     kpis_ca = Counter(p["ca_status"] for pg in sem_ca for p in pg["parcelas"])
+    achados = sorted(achados, key=lambda pg: pg["prioridade"])   # estável: mantém a data (mais recente) dentro
     return {"results": achados[offset:offset + limit], "total": len(achados),
             "kpis": dict(kpis), "total_sem_filtro": sum(kpis.values()),
-            "kpis_ca": dict(kpis_ca), "total_parcelas": sum(kpis_ca.values())}
+            "kpis_estado": dict(kpis_estado), "total_parcelas": sum(kpis_estado.values()),
+            "kpis_ca": dict(kpis_ca)}
 
 
 def _entrada_ca(entradas: list | None, payment_uid: str) -> dict | None:
@@ -386,17 +442,31 @@ def contexto_pagamento(code: str) -> dict | None:
     return _em_cache(("pagamento", code), calcular)
 
 
-def transacoes_parcela(batch_uid: str, installment: int) -> list[dict]:
-    """Transações de uma parcela (expansão). Nunca cartão nem conta bancária: o sync não grava."""
-    def calcular() -> list[dict]:
+def transacoes_parcelas(batch_uid: str, installments: list[int]) -> dict[int, list[dict]]:
+    """Transações de várias parcelas do mesmo batch (expansão de um grupo), numa query só.
+
+    Nunca cartão nem conta bancária: o sync não grava.
+    """
+    chave = tuple(sorted(set(installments)))
+
+    def calcular() -> dict[int, list[dict]]:
         with SessionLocal() as s:
             rows = s.execute(text("""
-                SELECT eskolare_uid::text AS eskolare_uid, event, type, amount, status, date,
+                SELECT installment, eskolare_uid::text AS eskolare_uid, event, type, amount, status, date,
                        withdrawal_code, withdrawal_date
                 FROM public.eskolare_transactions
-                WHERE batch_uid = CAST(:b AS uuid) AND installment = :i
+                WHERE batch_uid = CAST(:b AS uuid) AND installment = ANY(:i)
                 ORDER BY date NULLS LAST
-            """), {"b": batch_uid, "i": installment}).mappings().all()
+            """), {"b": batch_uid, "i": list(chave)}).mappings().all()
+        por_parcela: dict[int, list[dict]] = {i: [] for i in chave}
+        for r in rows:
+            d = dict(r)
+            por_parcela.setdefault(d.pop("installment"), []).append(d)
         # sorted é estável: dentro do mesmo evento, mantém a ordem por data do SQL
-        return sorted((dict(r) for r in rows), key=lambda t: _ORDEM_EVENTO.get(t["event"], 9))
-    return _em_cache(("transacoes", batch_uid, installment), calcular)
+        return {i: sorted(txs, key=lambda t: _ORDEM_EVENTO.get(t["event"], 9)) for i, txs in por_parcela.items()}
+    return _em_cache(("transacoes", batch_uid, chave), calcular)
+
+
+def transacoes_parcela(batch_uid: str, installment: int) -> list[dict]:
+    """Transações de uma parcela (rota antiga, mantida para compatibilidade)."""
+    return transacoes_parcelas(batch_uid, [installment])[installment]

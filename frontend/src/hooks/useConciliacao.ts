@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../lib/api';
-import { precisaAtencao } from '../lib/conciliacao';
-import type { CaStatus, ConciliacaoPage, ContextoPagamento, ReconStatus, TransacaoEskolare } from '../types';
+import type { CaStatus, ConciliacaoPage, ContextoPagamento, EstadoConciliacao, ReconStatus, TransacaoEskolare } from '../types';
 
 export const CONCILIACAO_KEY = 'conciliacao';
 const BASE = '/api/v1/conciliacao-eskolare';
@@ -15,7 +14,8 @@ const STALE_MS = 60_000;   // igual ao cache do backend
 export const chaveParcela = (batchUid: string, installment: number) => `${batchUid}:${installment}`;
 
 /**
- * Lista da conciliação. Filtros e página ficam na URL (`?busca=&recon=&batch=&ca=&pagina=`): o suporte
+ * Lista da conciliação. Filtros e página ficam na URL (`?busca=&estado=&pagina=`; `recon`, `batch` e `ca` antigos
+ * continuam valendo): o suporte
  * manda o link e a outra pessoa vê a mesma coisa.
  */
 export function useConciliacao() {
@@ -24,6 +24,7 @@ export function useConciliacao() {
   const recon = params.getAll('recon') as ReconStatus[];
   const batch = params.getAll('batch');
   const ca = params.getAll('ca') as CaStatus[];
+  const estado = params.getAll('estado') as EstadoConciliacao[];
   const pagina = Math.max(1, Number(params.get('pagina')) || 1);
 
   // Digitação local + debounce: a URL (e a busca no servidor) só muda 300 ms depois da última tecla
@@ -34,11 +35,11 @@ export function useConciliacao() {
     if (busca !== texto.trim()) setTexto(busca);   // URL mudou por fora (voltar, link, limpar filtros)
   }
 
-  const mudar = useCallback((patch: { busca?: string; recon?: string[]; batch?: string[]; ca?: string[]; pagina?: number }) => {
+  const mudar = useCallback((patch: { busca?: string; recon?: string[]; batch?: string[]; ca?: string[]; estado?: string[]; pagina?: number }) => {
     setParams(atual => {
       const p = new URLSearchParams(atual);
       if (patch.busca !== undefined) { if (patch.busca.trim()) p.set('busca', patch.busca.trim()); else p.delete('busca'); }
-      for (const [chave, valores] of [['recon', patch.recon], ['batch', patch.batch], ['ca', patch.ca]] as const) {
+      for (const [chave, valores] of [['recon', patch.recon], ['batch', patch.batch], ['ca', patch.ca], ['estado', patch.estado]] as const) {
         if (valores) { p.delete(chave); valores.forEach(v => p.append(chave, v)); }
       }
       // Mudou filtro → volta à 1ª página
@@ -55,12 +56,12 @@ export function useConciliacao() {
   }, [texto, busca, mudar]);
 
   const lista = useQuery({
-    queryKey: [CONCILIACAO_KEY, 'lista', { busca, recon, batch, ca, pagina }],
+    queryKey: [CONCILIACAO_KEY, 'lista', { busca, recon, batch, ca, estado, pagina }],
     queryFn: async () => (await api.get<ConciliacaoPage>(`${BASE}/pagamentos`, {
       params: {
         limit: PAGE_SIZE, offset: (pagina - 1) * PAGE_SIZE,
         ...(busca && { busca }), ...(recon.length && { recon_status: recon }), ...(batch.length && { batch_status: batch }),
-        ...(ca.length && { ca_status: ca }),
+        ...(ca.length && { ca_status: ca }), ...(estado.length && { estado }),
       },
       paramsSerializer: { indexes: null },   // recon_status=a&recon_status=b (list[str] no FastAPI)
     })).data,
@@ -68,32 +69,20 @@ export function useConciliacao() {
     staleTime: STALE_MS,
   });
 
-  // Abertas por padrão: só as parcelas que não estão OK. O clique do usuário prevalece (abre ou fecha).
-  const [escolhas, setEscolhas] = useState<Map<string, boolean>>(new Map());
-  const padrao = useMemo(() => {
-    const abertas = new Set<string>();
-    for (const pg of lista.data?.results ?? []) {
-      for (const p of pg.parcelas) if (precisaAtencao(p.recon_status)) abertas.add(chaveParcela(p.batch_uid, p.installment));
-    }
-    return abertas;
-  }, [lista.data]);
-  const estaAberta = useCallback((chave: string) => escolhas.get(chave) ?? padrao.has(chave), [escolhas, padrao]);
-  const alternarParcela = useCallback((chave: string) =>
-    setEscolhas(m => new Map(m).set(chave, !(m.get(chave) ?? padrao.has(chave)))), [padrao]);
+  // Grupos de parcelas abertos (todos começam fechados: abrir busca as transações, só então)
+  const [abertos, setAbertos] = useState<ReadonlySet<string>>(new Set());
+  const estaAberto = useCallback((chave: string) => abertos.has(chave), [abertos]);
+  const alternarLinha = useCallback((chave: string) => setAbertos(s => alternarEm(s, chave)), []);
 
-  // Grupos recolhidos (todos começam abertos: o pagamento é só o cabeçalho das parcelas)
-  const [recolhidos, setRecolhidos] = useState<Set<string>>(new Set());
-  const alternarGrupo = useCallback((uid: string) => setRecolhidos(s => {
-    const n = new Set(s);
-    if (n.has(uid)) n.delete(uid); else n.add(uid);
-    return n;
-  }), []);
+  // Pagamentos recolhidos (todos começam abertos: o pagamento é só o cabeçalho dos grupos)
+  const [recolhidos, setRecolhidos] = useState<ReadonlySet<string>>(new Set());
+  const alternarPagamento = useCallback((uid: string) => setRecolhidos(s => alternarEm(s, uid)), []);
 
   const [selecionado, setSelecionado] = useState<string | null>(null);
 
   return {
-    lista, filtros: { busca, recon, batch, ca, pagina }, texto, setTexto, mudar,
-    estaAberta, alternarParcela, recolhidos, alternarGrupo, selecionado, setSelecionado,
+    lista, filtros: { busca, recon, batch, ca, estado, pagina }, texto, setTexto, mudar,
+    estaAberto, alternarLinha, recolhidos, alternarPagamento, selecionado, setSelecionado,
   };
 }
 
@@ -107,13 +96,20 @@ export function useContextoPagamento(code: string | null) {
   });
 }
 
-/** Transações de uma parcela: só quando a linha é expandida (nunca no carregamento da lista). */
-export function useTransacoesParcela(batchUid: string, installment: number, aberta: boolean) {
+/** Transações das parcelas de um grupo, numa chamada, só quando o grupo é aberto (nunca no carregamento). */
+export function useTransacoesGrupo(batchUid: string, installments: number[], aberto: boolean) {
   return useQuery({
-    queryKey: [CONCILIACAO_KEY, 'transacoes', batchUid, installment],
-    queryFn: async () =>
-      (await api.get<{ results: TransacaoEskolare[] }>(`${BASE}/parcelas/${batchUid}/${installment}/transacoes`)).data.results,
-    enabled: aberta,
+    queryKey: [CONCILIACAO_KEY, 'transacoes', batchUid, installments],
+    queryFn: async () => (await api.get<{ results: Record<string, TransacaoEskolare[]> }>(
+      `${BASE}/parcelas/${batchUid}/transacoes`, { params: { installment: installments }, paramsSerializer: { indexes: null } },
+    )).data.results,
+    enabled: aberto,
     staleTime: STALE_MS,
   });
+}
+
+function alternarEm(s: ReadonlySet<string>, v: string): ReadonlySet<string> {
+  const n = new Set(s);
+  if (n.has(v)) n.delete(v); else n.add(v);
+  return n;
 }

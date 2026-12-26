@@ -4,6 +4,7 @@ import { Botao } from '../ui';
 import { ui } from '../../lib/estilos';
 import { fmtBRL, fmtDataCurta } from '../../lib/orderStatus';
 import type { PedidoAcao } from '../../hooks/useAcoesConciliacao';
+import type { ParcelaConciliacao } from '../../types';
 
 interface Props { pedido: PedidoAcao; destino: string; dryRun: boolean; onConfirmar: () => void; onCancelar: () => void; }
 
@@ -19,31 +20,39 @@ export function ConfirmarAcao({ pedido, destino, dryRun, onConfirmar, onCancelar
   const n = pg.installments ?? pg.parcelas.length;
   let titulo: string, corpo: ReactNode, acao: string;
   if (pedido.tipo === 'enviar') {
-    titulo = 'Enviar ao Conta Azul';
-    acao = dryRun ? 'Simular envio' : 'Enviar';
+    titulo = 'Criar a entrada no Conta Azul';
+    acao = dryRun ? 'Simular' : 'Criar entrada';
     corpo = (
       <>
-        <p>Enviar o pagamento <b className={ui.num}>{pg.code}</b> ({fmtBRL(pg.amount)}) para <b>{destino}</b>:
-          1 entrada com <b className={ui.num}>{n} {n === 1 ? 'parcela' : 'parcelas'}</b> em aberto.</p>
-        {n > 1 && <p className="text-slate-500">O envio é do pagamento inteiro: vão todas as {n} parcelas, não só esta.</p>}
-        <p className="text-slate-500">A baixa de cada parcela entra sozinha quando a Eskolare sacar.</p>
+        <p>Criar no Conta Azul (<b>{destino}</b>) a entrada do pagamento <b className={ui.num}>{pg.code}</b> ({fmtBRL(pg.amount)}):
+          1 conta a receber com <b className={ui.num}>{n} {n === 1 ? 'parcela' : 'parcelas'}</b> em aberto.</p>
+        {n > 1 && <p className="text-slate-500">A entrada é do pagamento inteiro: vão todas as {n} parcelas, não só as desta linha.</p>}
+        <p className="text-slate-500">A baixa de cada parcela vem depois, quando a Eskolare sacar.</p>
         {dryRun && <p className="text-amber-800">Modo simulação: nada será gravado no Conta Azul.</p>}
       </>
     );
   } else if (pedido.tipo === 'baixar') {
-    const { p } = pedido;
-    const taxa = (Number(p.commission_amount) || 0) + (Number(p.anticipation_amount) || 0);
-    titulo = `Dar baixa na parcela ${p.installment}/${n}`;
+    const { parcelas } = pedido;
+    const soma = (f: (p: ParcelaConciliacao) => number) => parcelas.reduce((t, p) => t + f(p), 0);
+    const bruto = soma(p => Number(p.gross_amount) || 0), liquido = soma(p => Number(p.net_amount) || 0);
+    const taxa = soma(p => (Number(p.commission_amount) || 0) + (Number(p.anticipation_amount) || 0));
+    const saques = parcelas.map(p => p.data_saque).filter((d): d is string => !!d).sort();
+    const quais = parcelas.length === 1 ? `a parcela ${parcelas[0].installment}/${n}`
+      : `as parcelas ${parcelas[0].installment}/${n} a ${parcelas[parcelas.length - 1].installment}/${n}`;
+    titulo = parcelas.length === 1 ? `Dar baixa na parcela ${parcelas[0].installment}/${n}` : `Dar baixa em ${parcelas.length} parcelas`;
     acao = 'Dar baixa';
     corpo = (
       <>
-        <p>Registrar no Conta Azul ({destino}) o recebimento da parcela {p.installment} de <b className={ui.num}>{pg.code}</b>:</p>
+        <p>Registrar no Conta Azul ({destino}) o recebimento d{quais} de <b className={ui.num}>{pg.code}</b>, já sacadas pela Eskolare:</p>
         <dl className={`m-0 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 ${ui.num}`}>
-          <dt className="text-slate-500">Valor bruto</dt><dd className="m-0 text-right">{fmtBRL(p.gross_amount)}</dd>
+          <dt className="text-slate-500">Valor bruto</dt><dd className="m-0 text-right">{fmtBRL(bruto)}</dd>
           <dt className="text-slate-500">Taxa (comissão + antecipação)</dt><dd className="m-0 text-right">−{fmtBRL(taxa)}</dd>
-          <dt className="font-medium">Líquido</dt><dd className="m-0 text-right font-medium">{fmtBRL(p.net_amount)}</dd>
-          <dt className="text-slate-500">Data do saque</dt><dd className="m-0 text-right">{fmtDataCurta(p.data_saque)}</dd>
+          <dt className="font-medium">Líquido</dt><dd className="m-0 text-right font-medium">{fmtBRL(liquido)}</dd>
+          <dt className="text-slate-500">{saques.length > 1 ? 'Saques' : 'Data do saque'}</dt>
+          <dd className="m-0 text-right">{saques.length > 1 && saques[0] !== saques[saques.length - 1]
+            ? `${fmtDataCurta(saques[0])} a ${fmtDataCurta(saques[saques.length - 1])}` : fmtDataCurta(saques[0] ?? null)}</dd>
         </dl>
+        {parcelas.length > 1 && <p className="text-slate-500">Uma baixa por parcela, cada uma com a data do seu saque.</p>}
         <p className="text-slate-500">É a mesma baixa que o sistema faria sozinho; o botão só a antecipa.</p>
       </>
     );

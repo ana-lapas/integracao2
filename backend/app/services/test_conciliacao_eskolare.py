@@ -129,7 +129,8 @@ def test_filtro_por_batch_status(todos):
 
 def test_listar_pagina_por_pagamento(todos):
     with patch.object(c, "_todos", return_value=todos):
-        r = c.listar(limit=1, offset=1)
+        r = c.listar(limit=1, offset=0)
+    # Ordem por prioridade: o BBB tem chargeback (VERIFICAR), passa à frente do AAA (só aguardando)
     assert r["total"] == 2 and [p["code"] for p in r["results"]] == ["ORD-BBB-001"]
     assert len(r["results"][0]["parcelas"]) == 2   # o pagamento vem inteiro
 
@@ -223,3 +224,79 @@ def test_rotas(cliente):
         assert cliente.get(f"{BASE}/parcelas/{UID}/2/transacoes").json() == {"results": [{"event": "sale"}]}
         txs.assert_called_once_with(UID, 2)
         assert cliente.get(f"{BASE}/parcelas/nao-e-uuid/1/transacoes").status_code == 422
+
+
+
+# --- estado consolidado (SPEC_UI_CONCILIACAO §2.3) ------------------------------------------------
+@pytest.mark.parametrize("p,esperado", [
+    ({"recon_status": c.CHARGEBACK, "ca_status": c.CA_BAIXADO}, "VERIFICAR"),
+    ({"recon_status": c.OK, "ca_status": c.CA_VERIFICAR}, "VERIFICAR"),
+    ({"recon_status": c.OK, "ca_status": c.CA_ERRO, "ca_motivo": 'Erro no Conta Azul (criar_baixa, HTTP 404): {"error":"Parcela não encontrada"}'}, "APAGADA"),
+    ({"recon_status": c.OK, "ca_status": c.CA_ERRO, "ca_motivo": "A parcela foi apagada no Conta Azul (...)"}, "APAGADA"),
+    ({"recon_status": c.OK, "ca_status": c.CA_ERRO, "ca_motivo": "HTTP 400: payload"}, "ERRO_CA"),
+    ({"recon_status": c.DIVERGENTE_VALOR, "ca_status": c.CA_BAIXADO}, "DIVERGENTE"),
+    ({"recon_status": c.REVERTIDO, "batch_status": "REVERTED", "ca_status": c.CA_IGNORADO}, "ESTORNADO"),
+    ({"recon_status": c.OK, "ca_status": c.CA_ENVIANDO}, "PROCESSANDO"),
+    ({"recon_status": c.OK, "ca_status": c.CA_BAIXADO, "batch_status": "WITHDRAWN"}, "CONCLUIDO"),
+    ({"recon_status": c.OK, "ca_status": c.CA_EM_ABERTO, "ca_acao": c.ACAO_BAIXAR, "batch_status": "WITHDRAWN"}, "PRONTO_BAIXA"),
+    ({"recon_status": c.OK, "ca_status": c.CA_NAO_ENVIADO, "ca_acao": c.ACAO_ENVIAR, "batch_status": "PENDING"}, "PRONTO_ENVIO"),
+    ({"recon_status": c.OK, "ca_status": c.CA_NAO_ENVIADO, "ca_motivo": "pedido não faturado nem entregue"}, "BLOQUEADO"),
+    ({"recon_status": c.OK, "ca_status": c.CA_EM_ABERTO, "batch_status": "AVAILABLE"}, "AGUARDANDO_SAQUE"),
+    ({"recon_status": c.OK, "ca_status": c.CA_EM_ABERTO, "batch_status": "PENDING"}, "AGUARDANDO_LIBERACAO"),
+    ({"recon_status": c.SEM_TX, "ca_status": c.CA_EM_ABERTO, "batch_status": "PENDING"}, "AGUARDANDO_LIBERACAO"),
+])
+def test_estado_parcela(p, esperado):
+    assert c.estado_parcela(p) == esperado
+
+
+def _pg_doze() -> dict:
+    """12x real (SPL-46FJ8XV): 1-9 sacadas e baixadas, 10 disponível, 11-12 pendentes."""
+    pg = pagamento("p12", "ORD-DOZE-001", parcelas=12, amount="1200.00") | {
+        "status": "authorized", "status_envio": "ENVIADO"}
+    ps = [parcela(i, pagamento="p12", conta_azul_baixa_id=f"bx{i}", conta_azul_ambiente="development") for i in range(1, 10)]
+    ps += [parcela(10, pagamento="p12", status="AVAILABLE")]
+    ps += [parcela(i, pagamento="p12", status="PENDING") for i in (11, 12)]
+    return c.montar_pagamentos([pg], ps, "development")[0]
+
+
+def test_progresso_e_prioridade_do_pagamento():
+    pg = _pg_doze()
+    assert pg["progresso"] == {"CONCLUIDO": 9, "AGUARDANDO_SAQUE": 1, "AGUARDANDO_LIBERACAO": 2}
+    assert pg["prioridade"] == c.PRIORIDADE["AGUARDANDO_SAQUE"]
+    assert {"withdrawal_code", "data_liquidacao", "estado"} <= pg["parcelas"][0].keys()
+
+
+def test_listar_ordena_por_prioridade_e_filtra_por_estado():
+    ok = _pg_doze()
+    erro = c.montar_pagamentos([pagamento("pe", "ORD-ERRO-001") | {"status": "authorized", "status_envio": "ENVIADO"}],
+                               [parcela(1, pagamento="pe", status_envio="ERRO", mensagem_erro="HTTP 503")], "development")[0]
+    with patch.object(c, "_todos", return_value=[ok, erro]):
+        r = c.listar()
+        assert [p["code"] for p in r["results"]] == ["ORD-ERRO-001", "ORD-DOZE-001"]   # problema primeiro
+        assert r["kpis_estado"] == {"CONCLUIDO": 9, "AGUARDANDO_SAQUE": 1, "AGUARDANDO_LIBERACAO": 2, "ERRO_CA": 1}
+        f = c.listar(estado=["ERRO_CA"])
+        assert [p["code"] for p in f["results"]] == ["ORD-ERRO-001"] and f["kpis_estado"]["CONCLUIDO"] == 9   # kpis antes do filtro
+
+
+def test_transacoes_de_varias_parcelas_numa_query():
+    c.limpar_cache()
+    linhas = [{"installment": 2, "eskolare_uid": "t2", "event": "commission-payable"},
+              {"installment": 1, "eskolare_uid": "t1", "event": "sale"},
+              {"installment": 2, "eskolare_uid": "t3", "event": "sale"}]
+    sessao = MagicMock()
+    sessao.__enter__.return_value.execute.return_value.mappings.return_value.all.return_value = linhas
+    with patch.object(c, "SessionLocal", return_value=sessao):
+        r = c.transacoes_parcelas("b", [2, 1, 3])
+    assert [t["eskolare_uid"] for t in r[2]] == ["t3", "t2"]          # venda antes da comissão
+    assert r[1][0]["eskolare_uid"] == "t1" and r[3] == []            # parcela sem transação: lista vazia
+    assert sessao.__enter__.return_value.execute.call_count == 1      # uma query para o grupo
+    c.limpar_cache()
+
+
+def test_rota_transacoes_do_grupo(cliente):
+    cliente.app.dependency_overrides[require_auth] = lambda: {"sub": "t"}
+    with patch.object(c, "transacoes_parcelas", return_value={1: [], 2: []}) as txs:
+        r = cliente.get(f"{BASE}/parcelas/{UID}/transacoes", params={"installment": [1, 2]})
+    assert r.status_code == 200 and r.json() == {"results": {"1": [], "2": []}}
+    txs.assert_called_once_with(UID, [1, 2])
+    assert cliente.get(f"{BASE}/parcelas/{UID}/transacoes").status_code == 422   # sem parcelas
