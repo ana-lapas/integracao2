@@ -30,11 +30,19 @@ def test_envio_sem_filtro_e_o_envio_de_todos_os_elegiveis():
     enviar.assert_called_once_with()   # = sync_conta_azul(): RN-01, identidade, RN-10, RN-13
 
 
+def _cand(uid: str, envio_: str = "PENDENTE_ENVIO", email: str | None = "a@x.com", pedido: bool = True) -> dict:
+    return {"uid": uid, "code": f"ORD-{uid}", "status_envio": envio_, "tem_pedido": pedido, "customer_email": email}
+
+
+IDENT = {"a@x.com": {"id": 1}}
+
+
 def test_envio_com_filtro_usa_o_caminho_do_botao():
     ex = cron.Execucao(desde=cron.date(2025, 12, 10), somente_sacados=True)
-    with patch.object(cron, "pagamentos_desde", return_value=["u1", "u2"]) as desde, \
+    with patch.object(cron, "pagamentos_desde", return_value=[_cand("u1"), _cand("u2")]) as desde, \
+         patch("app.services.identidade.carregar_para_envio", return_value=IDENT), \
          patch.object(envio, "_sync_eventos", return_value=iter([])) as enviar:
-        cron._enviar_pagamentos(ex, NUNCA)
+        list(cron._enviar_pagamentos(ex, NUNCA))
     desde.assert_called_once_with(cron.date(2025, 12, 10), True)
     enviar.assert_called_once_with(payment_uids=["u1", "u2"])   # revalida com _motivo_pulado, devolve os pulados
 
@@ -49,8 +57,8 @@ def test_envio_com_filtro_sem_candidatos_nao_chama_o_ca():
 def test_pagamentos_desde_filtra_sacados(sacados, tem_exists):
     with patch.object(cron, "SessionLocal") as sessao:
         s = sessao.return_value.__enter__.return_value
-        s.execute.return_value.scalars.return_value.all.return_value = ["u1"]
-        assert cron.pagamentos_desde(cron.date(2025, 12, 10), sacados) == ["u1"]
+        s.execute.return_value.mappings.return_value.all.return_value = [_cand("u1")]
+        assert cron.pagamentos_desde(cron.date(2025, 12, 10), sacados) == [_cand("u1")]
         sql = str(s.execute.call_args.args[0])
     assert "p.status = 'authorized'" in sql and ("EXISTS" in sql) is tem_exists
 
@@ -209,3 +217,71 @@ def test_drenar_pulado_em_simulacao(monkeypatch):
          patch("app.services.baixas.worker.processar_fila") as p:
         assert "simulação" in cron._drenar_outbox(cron.Execucao(), NUNCA)["skipped"]
     p.assert_not_called()
+
+
+
+# --- pré-filtro da etapa 5 (SPEC_FIX_CRON §2) ------------------------------------------------------
+def test_separar_candidatos_usa_as_regras_do_envio():
+    cands = [_cand("u1"), _cand("u2", "ENVIADO"), _cand("u3", "IGNORADO"), _cand("u4", email="SEM@x.com"),
+             _cand("u5", email=" A@X.com "), _cand("u6", email=None, pedido=False)]
+    uids, pulados, sem_ident = cron.separar_candidatos(cands, IDENT)
+    # u5: mesma chave de e-mail do envio (minúsculo, sem espaços); u6 sem pedido segue: o envio explica o motivo
+    assert uids == ["u1", "u5", "u6"] and sem_ident == 1
+    assert [p["motivo"] for p in pulados] == ["já enviado", "ignorado", "identidade do cliente não confirmada"]
+    assert envio.chave_identidade(" A@X.com ") == "a@x.com"
+
+
+def test_cenario_170_sem_elegiveis_nao_chama_o_envio():
+    """24 já enviados + 146 sem identidade: 0 elegíveis → done direto, sem token/lock/reavaliar (< 5 s)."""
+    cands = [_cand(f"e{i}", "ENVIADO") for i in range(24)] + [_cand(f"s{i}", email=f"s{i}@x.com") for i in range(146)]
+    ex = cron.Execucao(desde=cron.date(2025, 12, 10), somente_sacados=True)
+    ex.comecar()
+    with patch.object(cron, "pagamentos_desde", return_value=cands), \
+         patch("app.services.identidade.carregar_para_envio", return_value=IDENT), \
+         patch.object(envio, "_sync_eventos") as enviar:
+        inicio = cron.time.monotonic()
+        r = cron._rodar_etapa(ex, cron.ETAPAS[4])
+        duracao = cron.time.monotonic() - inicio
+    assert not enviar.called and duracao < 5
+    c = r["counts"]
+    assert r["status"] == "OK" and c["total"] == 0 and c["pulados"] == 170 and c["aguardando_identidade"] == 146
+    assert c["candidatos"] == 170 and len(c["pulados_exemplos"]) == 3
+
+
+def test_com_elegiveis_soma_o_pre_filtro_ao_resultado_do_envio():
+    cands = [_cand("u1"), _cand("u2", "ENVIADO"), _cand("u3", email="sem@x.com")]
+    done = {"status": "done", "total": 1, "receitas": 1, "aguardando_identidade": 0,
+            "pulados": [{"code": "ORD-u1", "motivo": "pedido não faturado nem entregue"}]}
+    with patch.object(cron, "pagamentos_desde", return_value=cands), \
+         patch("app.services.identidade.carregar_para_envio", return_value=IDENT), \
+         patch.object(envio, "_sync_eventos", return_value=iter([{"status": "started"}, done])) as enviar:
+        final = cron._consumir(cron._enviar_pagamentos(cron.Execucao(desde=cron.date(2025, 12, 10)), NUNCA), NUNCA)
+    enviar.assert_called_once_with(payment_uids=["u1"])
+    assert final["candidatos"] == 3 and final["aguardando_identidade"] == 1 and len(final["pulados"]) == 3
+
+
+# --- baixas_verificar com exemplos (SPEC_FIX_CRON §3) ----------------------------------------------
+def test_reavaliar_da_exemplos_de_verificar_e_nao_enfileira():
+    base = {"batch_uid": "b", "batch_number": "SPL-3U4359E", "payment_uid": "p", "batch_status": "WITHDRAWN",
+            "tem_chargeback": True, "conta_azul_baixa_id": None, "conta_azul_ambiente": None, "status_envio": "PENDENTE_ENVIO",
+            "payment_status": "authorized", "payment_envio": "ENVIADO", "conta_azul_parcelas": PARCELAS_CA}
+    linhas = [{**base, "id": i, "installment": i} for i in range(1, 13)]   # os 12 chargebacks do mesmo batch
+    inserts = []
+
+    def execute(sql, params=None):
+        r = MagicMock()
+        r.mappings.return_value.all.return_value = linhas
+        if "INSERT INTO public.outbox_jobs" in str(sql):
+            inserts.append(params)
+        return r
+    with patch.object(fila, "SessionLocal") as sessao, patch.object(fila.conciliacao_eskolare, "limpar_cache"), \
+         patch.object(fila, "get_settings", return_value=MagicMock(env="development")):
+        sessao.return_value.__enter__.return_value.execute.side_effect = execute
+        r = fila.reavaliar()
+    assert r["baixas_verificar"] == 12 and r["baixas_na_fila"] == 0 and inserts == []   # RN-15
+    assert r["baixas_verificar_exemplos"] == [f"SPL-3U4359E/{i}" for i in range(1, 6)]
+
+
+def test_contagens_preservam_os_exemplos_de_verificar():
+    c = cron._contagens({"baixas_verificar": 12, "baixas_verificar_exemplos": ["SPL-X/1", "SPL-X/2"]})
+    assert c == {"baixas_verificar": 12, "baixas_verificar_exemplos": ["SPL-X/1", "SPL-X/2"]}

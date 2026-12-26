@@ -149,3 +149,61 @@ def test_main_cli(conexao):
     assert args.args == ("manual",) and str(args.kwargs["desde"]) == "2025-12-10" and args.kwargs["somente_sacados"]
     with pytest.raises(SystemExit):
         cron.main(["--somente-sacados"])   # sem --desde não faz sentido
+
+
+
+# --- prazo (SPEC_FIX_CRON §1) e diagnóstico (§4) ---------------------------------------------------
+def test_deadline_excedido_so_com_relogio_monotonico(relogio):
+    assert not cron._deadline_excedido(1000.5, relogio) and cron._deadline_excedido(1000.0, relogio)
+
+
+def test_nenhuma_checagem_de_prazo_usa_relogio_de_parede():
+    import ast
+    import inspect
+    chamadas = [n for n in ast.walk(ast.parse(inspect.getsource(cron)))
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "time"
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == "time"]
+    assert chamadas == []   # time.time() contra um prazo monotônico daria "estourado" na hora
+
+
+def test_execucao_de_14s_com_prazo_de_1800_termina_ok(conexao, relogio, monkeypatch):
+    monkeypatch.setenv("MAX_DURATION_SECONDS", "1800")
+    chamadas: list = []
+    etapas = tuple(etapa(n, {"total": 1}, avanca=2, relogio=relogio, chamadas=chamadas) for n in NOMES)   # 7 × 2 s = 14 s
+    assert cron.executar(etapas=etapas, relogio=relogio) == 0
+    assert conexao.final["st"] == "OK" and len(chamadas) == 7 and conexao.final["d"] == 14000
+
+
+def test_max_duration_seconds_estourado_vira_partial_exit_1_e_solta_o_lock(conexao, relogio, monkeypatch):
+    monkeypatch.setenv("MAX_DURATION_SECONDS", "1")
+    lenta = etapa("sync_customers", avanca=2, relogio=relogio)
+    assert cron.executar(etapas=(lenta, etapa("sync_orders")), relogio=relogio) == 1
+    assert conexao.final["st"] == "PARTIAL" and conexao.steps[1]["status"] == "PULADA" and conexao.unlock
+
+
+def test_prazo_aceita_o_nome_antigo(monkeypatch):
+    monkeypatch.delenv("MAX_DURATION_SECONDS", raising=False)
+    monkeypatch.setenv("CRON_DEADLINE_S", "60")
+    assert cron.prazo_maximo_s() == 60
+    monkeypatch.setenv("MAX_DURATION_SECONDS", "90")
+    assert cron.prazo_maximo_s() == 90
+
+
+def test_log_de_inicio_tem_o_diagnostico(conexao, caplog, monkeypatch):
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+    with caplog.at_level("INFO", logger="app.cron.conciliacao"):
+        cron.executar(etapas=())
+    linha = next(r.getMessage() for r in caplog.records if "iniciando" in r.getMessage())
+    for campo in ("started_at=", "triggered_by=cron", "railway=True", "timezone=", "TZ=", "MAX_DURATION_SECONDS=1800"):
+        assert campo in linha, linha
+
+
+@pytest.mark.parametrize("railway,args,esperado", [(True, [], "cron"), (True, ["--manual"], "manual"), (False, [], "manual")])
+def test_triggered_by_fora_do_railway_e_manual(monkeypatch, railway, args, esperado):
+    for v in ("RAILWAY_ENVIRONMENT_NAME", "RAILWAY_PROJECT_ID", "RAILWAY_SERVICE_ID"):
+        monkeypatch.delenv(v, raising=False)
+    if railway:
+        monkeypatch.setenv("RAILWAY_SERVICE_ID", "svc")
+    with patch.object(cron, "executar", return_value=0) as executar:
+        cron.main(args)
+    assert executar.call_args.args == (esperado,)

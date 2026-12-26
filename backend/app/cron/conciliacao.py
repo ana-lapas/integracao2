@@ -29,7 +29,7 @@ import tracemalloc
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import text
@@ -79,7 +79,24 @@ def _mensagem(exc: BaseException) -> str:
 
 
 class PrazoEstourado(Exception):
-    """O limite da etapa ou o prazo global de 30 min acabou no meio da etapa."""
+    """O limite da etapa ou o prazo global acabou no meio da etapa."""
+
+
+def prazo_maximo_s() -> float:
+    """MAX_DURATION_SECONDS (padrão 1800 = 30 min, o mesmo do `timeout 1800` do Railway).
+    CRON_DEADLINE_S continua aceito: é o nome antigo, já documentado."""
+    return float(os.getenv("MAX_DURATION_SECONDS") or os.getenv("CRON_DEADLINE_S") or "1800")
+
+
+def _deadline_excedido(fim: float, relogio: Callable[[], float] = time.monotonic) -> bool:
+    """O prazo `fim` já passou? `fim` e o relógio são SEMPRE monotônicos: misturar com time.time()
+    (relógio de parede, outra escala) daria "estourado" na hora. Toda checagem de prazo passa por aqui."""
+    return relogio() >= fim
+
+
+def no_railway() -> bool:
+    """O Railway injeta estas variáveis em todo serviço; fora dele (docker exec, CLI local) elas não existem."""
+    return any(os.getenv(v) for v in ("RAILWAY_ENVIRONMENT_NAME", "RAILWAY_PROJECT_ID", "RAILWAY_SERVICE_ID"))
 
 
 # --- contexto da execução ------------------------------------------------------------------------
@@ -90,7 +107,7 @@ class Execucao:
     desde: date | None = None                 # etapa 5: só pagamentos criados desde esta data (aceite)
     somente_sacados: bool = False             # ... e com parcela sacada desde ela
     relogio: Callable[[], float] = time.monotonic
-    prazo_s: float = field(default_factory=lambda: float(os.getenv("CRON_DEADLINE_S", "1800")))
+    prazo_s: float = field(default_factory=prazo_maximo_s)
     run_id: int | None = None
     prazo_global_estourado: bool = False
     _fim: float = 0.0
@@ -100,6 +117,9 @@ class Execucao:
 
     def restante(self) -> float:
         return self._fim - self.relogio()
+
+    def estourou(self) -> bool:
+        return _deadline_excedido(self._fim, self.relogio)
 
 
 @dataclass(frozen=True)
@@ -130,34 +150,77 @@ def _sync_transactions(_ex: Execucao, _parar: Callable[[], bool]) -> Iterator[di
     return transactions._sync_eventos()
 
 
-def pagamentos_desde(desde: date, somente_sacados: bool) -> list[str]:
+def pagamentos_desde(desde: date, somente_sacados: bool) -> list[dict]:
     """Etapa 5 restrita (aceite/lote controlado): pagamentos autorizados criados desde `desde`.
 
     `somente_sacados`: só os que já têm parcela sacada (WITHDRAWN/COMPLETED) desde a mesma data.
-    A elegibilidade continua sendo a do envio (_motivo_pulado): aqui só se escolhe O QUE oferecer.
+    Traz também o que o pré-filtro precisa (situação do envio e e-mail do pedido) na MESMA query.
     """
     sacada = """AND EXISTS (SELECT 1 FROM public.eskolare_batches b WHERE b.payment_uid = p.eskolare_uid
                             AND b.batch_status IN ('WITHDRAWN', 'COMPLETED') AND b.data_saque >= :d)"""
     with SessionLocal() as s:
         rows = s.execute(text(f"""
-            SELECT p.eskolare_uid::text FROM public.eskolare_payments p
+            SELECT p.eskolare_uid::text AS uid, p.code, p.status_envio, o.eskolare_uid IS NOT NULL AS tem_pedido,
+                   o.customer_email
+            FROM public.eskolare_payments p LEFT JOIN public.eskolare_orders o ON o.eskolare_uid = p.order_uid
             WHERE p.status = 'authorized' AND p.date_created >= :d {sacada if somente_sacados else ""}
             ORDER BY p.date_created
-        """), {"d": desde}).scalars().all()
-    return list(rows)
+        """), {"d": desde}).mappings().all()
+    return [dict(r) for r in rows]
+
+
+def separar_candidatos(candidatos: list[dict], identidades: dict[str, dict]) -> tuple[list[str], list[dict], int]:
+    """(uids que vão ao envio, pulados, quantos aguardam identidade) — antes de chamar o envio.
+
+    Só descarta o que o envio certamente recusaria, com a MESMA regra dele:
+    - ENVIADO/IGNORADO: os mesmos motivos de sync._motivo_pulado (RN-09, RN-10);
+    - pedido existe mas o cliente não tem identidade confirmada: RN-07, mesma chave de _Ctx.pessoa.
+    O resto (pedido não sincronizado, não faturado, corte...) segue para o envio, que revalida e explica.
+    """
+    from app.services.conta_azul.sync import chave_identidade
+    elegiveis, pulados, sem_identidade = [], [], 0
+    for c in candidatos:
+        codigo = c.get("code") or c["uid"]
+        if c.get("status_envio") == "ENVIADO":
+            pulados.append({"code": codigo, "motivo": "já enviado"})
+        elif c.get("status_envio") == "IGNORADO":
+            pulados.append({"code": codigo, "motivo": "ignorado"})
+        elif c.get("tem_pedido") and chave_identidade(c.get("customer_email")) not in identidades:
+            sem_identidade += 1
+            pulados.append({"code": codigo, "motivo": "identidade do cliente não confirmada"})
+        else:
+            elegiveis.append(c["uid"])
+    return elegiveis, pulados, sem_identidade
+
+
+def _somar_pre_filtro(eventos: Iterator[dict], pulados: list[dict], sem_identidade: int, candidatos: int) -> Iterator[dict]:
+    """Repassa os eventos do envio somando, no `done`, o que o pré-filtro já tinha descartado."""
+    for evento in eventos:
+        if evento.get("status") == "done":
+            evento = {**evento, "candidatos": candidatos, "pulados": pulados + list(evento.get("pulados") or []),
+                      "aguardando_identidade": sem_identidade + int(evento.get("aguardando_identidade") or 0)}
+        yield evento
 
 
 def _enviar_pagamentos(ex: Execucao, _parar: Callable[[], bool]) -> Iterator[dict]:
-    """O mesmo envio do botão. Sem filtro = todos os elegíveis (= sync_conta_azul); com filtro = caminho do botão."""
+    """O mesmo envio do botão. Sem filtro = todos os elegíveis (= sync_conta_azul); com filtro = caminho do botão.
+
+    Com filtro, o pré-filtro tira antes os já enviados e os sem identidade: com 0 elegíveis o envio nem é
+    chamado (sem token do CA, sem lock, sem reavaliar baixas de quem não mudou).
+    """
+    from app.services import identidade
     from app.services.conta_azul import sync as envio
     if ex.desde is None:
         return envio._sync_eventos()
-    uids = pagamentos_desde(ex.desde, ex.somente_sacados)
-    logger.info("[cron] cron_run_id=%s step=enviar_pagamentos filtro desde=%s sacados=%s candidatos=%d",
-                ex.run_id, ex.desde, ex.somente_sacados, len(uids))
+    candidatos = pagamentos_desde(ex.desde, ex.somente_sacados)
+    uids, pulados, sem_identidade = separar_candidatos(candidatos, identidade.carregar_para_envio() if candidatos else {})
+    logger.info("[cron] cron_run_id=%s step=enviar_pagamentos filtro desde=%s sacados=%s candidatos=%d elegiveis=%d "
+                "ja_enviados_ou_ignorados=%d aguardando_identidade=%d", ex.run_id, ex.desde, ex.somente_sacados,
+                len(candidatos), len(uids), len(pulados) - sem_identidade, sem_identidade)
     if not uids:
-        return iter([{"status": "done", "total": 0, "candidatos": 0}])
-    return envio._sync_eventos(payment_uids=uids)
+        return iter([{"status": "done", "total": 0, "inseridos": 0, "candidatos": len(candidatos),
+                      "pulados": pulados, "aguardando_identidade": sem_identidade}])
+    return _somar_pre_filtro(envio._sync_eventos(payment_uids=uids), pulados, sem_identidade, len(candidatos))
 
 
 def _enfileirar_baixas(_ex: Execucao, _parar: Callable[[], bool]) -> dict:
@@ -208,7 +271,9 @@ def _contagens(final: dict) -> dict:
     for k, v in final.items():
         if k == "status":
             continue
-        if isinstance(v, list):
+        if isinstance(v, list) and k.endswith("_exemplos"):   # já é amostra (ex.: baixas_verificar_exemplos)
+            out[k] = v[:5]
+        elif isinstance(v, list):
             out[k] = len(v)
             if v:
                 out[f"{k}_exemplos"] = v[:3]
@@ -242,13 +307,13 @@ def _rodar_etapa(ex: Execucao, etapa: Etapa) -> dict:
     fim_etapa = inicio + etapa.limite_s
 
     def parar() -> bool:
-        agora = ex.relogio()
-        if ex.restante() <= 0:
+        if ex.estourou():
             ex.prazo_global_estourado = True
-        return agora >= fim_etapa or ex.restante() <= 0
+            return True
+        return _deadline_excedido(fim_etapa, ex.relogio)
 
     registro: dict[str, Any] = {"step": etapa.nome, "status": OK, "counts": {}, "error": None}
-    if ex.restante() <= 0:   # o prazo global acabou antes: não começa a etapa
+    if ex.estourou():   # o prazo global acabou antes: não começa a etapa
         ex.prazo_global_estourado = True
         registro.update(status=PULADA, error="prazo global de execução esgotado")
     else:
@@ -342,6 +407,18 @@ def _soltar_lock(conn: Connection) -> None:
 
 
 # --- orquestrador ---------------------------------------------------------------------------------
+def _log_inicio(ex: Execucao) -> None:
+    """Diagnóstico de agendamento: quando começou (UTC), quem disparou, fuso do container e prazo.
+
+    O schedule do Railway é em UTC (`0 9,21 * * *` = 06h/18h BRT). Um início fora desses horários com
+    triggered_by=cron e railway=False é execução local; com railway=True, conferir o schedule.
+    """
+    fuso = datetime.now().astimezone().tzinfo
+    logger.info("[cron] cron_run_id=%s iniciando started_at=%s triggered_by=%s railway=%s timezone=%s TZ=%s "
+                "MAX_DURATION_SECONDS=%g", ex.run_id, datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                ex.triggered_by, no_railway(), fuso, os.getenv("TZ") or "-", ex.prazo_s)
+
+
 def executar(triggered_by: str = "cron", *, desde: date | None = None, somente_sacados: bool = False,
              lock_conn: Connection | None = None, etapas: tuple[Etapa, ...] = ETAPAS,
              relogio: Callable[[], float] = time.monotonic) -> int:
@@ -367,7 +444,7 @@ def executar(triggered_by: str = "cron", *, desde: date | None = None, somente_s
         _limpeza(conn)
         ex.run_id = _abrir_run(conn, triggered_by)
         ex.comecar()
-        logger.info("[cron] cron_run_id=%s iniciando triggered_by=%s prazo_s=%g", ex.run_id, triggered_by, ex.prazo_s)
+        _log_inicio(ex)
         com_erro = False
         try:
             for etapa in etapas:
@@ -403,11 +480,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cron.conciliacao", description=__doc__.splitlines()[0])
     parser.add_argument("--desde", type=date.fromisoformat, help="etapa 5: só pagamentos criados desde AAAA-MM-DD")
     parser.add_argument("--somente-sacados", action="store_true", help="etapa 5: ... e com parcela sacada desde a mesma data")
-    parser.add_argument("--manual", action="store_true", help="registra triggered_by='manual'")
+    parser.add_argument("--manual", action="store_true", help="registra triggered_by='manual' (fora do Railway já é)")
     args = parser.parse_args(argv)
     if args.somente_sacados and not args.desde:
         parser.error("--somente-sacados exige --desde")
-    return executar("manual" if args.manual else "cron", desde=args.desde, somente_sacados=args.somente_sacados)
+    # Fora do Railway é sempre gente rodando à mão: registrar "cron" confundiria o diagnóstico do agendamento
+    disparo = "cron" if no_railway() and not args.manual else "manual"
+    return executar(disparo, desde=args.desde, somente_sacados=args.somente_sacados)
 
 
 if __name__ == "__main__":   # pragma: no cover

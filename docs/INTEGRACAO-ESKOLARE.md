@@ -161,6 +161,14 @@ Spec: `SPEC_CRON_CONCILIACAO.md`. Roda o pipeline inteiro sem ninguém clicar, c
   - **órfãos:** RUNNING há mais de 35 min vira FAILED no início da próxima execução.
   - **retenção:** 90 dias.
 - **Baixa com erro:** só volta à fila sozinha se o erro for temporário (5xx, 429, timeout, rede; `regras.erro_transitorio`). 404 e outros 4xx ficam em ERRO para a pessoa decidir na tela (ex.: Recriar entrada).
+- **Horário e fuso:**
+  - o schedule do Railway é sempre em UTC: `0 9,21 * * *` = 06h e 18h em Brasília. Não defina `TZ` no container nem converta o schedule para o horário local.
+  - Cada execução loga no início `started_at` (UTC), `triggered_by`, `railway=`, `timezone`, `TZ` e `MAX_DURATION_SECONDS`.
+  - Fora do Railway (CLI, `docker exec`), `triggered_by` é sempre `manual`. Uma execução `cron` fora de 09:00/21:00 UTC indica schedule errado.
+  - As execuções 1 a 3 de 21-22/12/2026 foram testes locais de aceite, não o agendamento.
+- **Prazo:** `MAX_DURATION_SECONDS` (padrão 1800; `CRON_DEADLINE_S` é o nome antigo, ainda aceito). Toda checagem usa `time.monotonic()` (`_deadline_excedido`).
+- **Etapa 5 com `--desde`:** um pré-filtro tira antes os já enviados ou ignorados e os sem identidade confirmada, com as mesmas regras do envio (`sync._motivo_pulado` e `sync.chave_identidade`). Com 0 elegíveis, o envio nem é chamado. Os contadores (`pulados`, `aguardando_identidade`, `pulados_exemplos`) não mudam. O modo agendado (sem `--desde`) segue o envio geral, porque a RN-13 (pedido com vários pagamentos espera a escolha) só vale nele.
+- **`baixas_verificar_exemplos`:** até 5 `batch/parcela` das parcelas em VERIFICAR_MANUAL (RN-15: nunca viram job).
 - **Ler as execuções:** `SELECT id, status, triggered_by, started_at, duration_ms, peak_memory_mb, error_summary, steps FROM cron_runs ORDER BY id DESC LIMIT 10;`
   - `steps` traz `{step, status, duration_ms, counts, error, peak_memory_mb}` por etapa.
   - `status`: OK, PARTIAL (alguma etapa falhou) ou FAILED (banco fora ou falha antes do pipeline).

@@ -126,6 +126,12 @@ class AcaoInvalidaError(Exception):
     """A ação não vale para o estado atual do pagamento."""
 
 
+def chave_identidade(email: str | None) -> str:
+    """RN-07: a identidade confirmada é achada pelo e-mail do pedido (minúsculo, sem espaços).
+    Uma regra só para o envio (_Ctx.pessoa) e para o pré-filtro do cron."""
+    return (email or "").strip().lower()
+
+
 @dataclass
 class _Ctx:
     dry_run: bool
@@ -145,7 +151,7 @@ class _Ctx:
     _contatos: dict[str, str] = field(default_factory=dict)
 
     def pessoa(self, order: dict) -> dict | None:
-        return self.identidades.get((order.get("customer_email") or "").strip().lower())
+        return self.identidades.get(chave_identidade(order.get("customer_email")))
 
     def contato(self, pessoa: dict) -> str:
         if pessoa["id"] not in self._contatos:

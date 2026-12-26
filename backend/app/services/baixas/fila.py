@@ -67,7 +67,7 @@ def reavaliar(ids: list[int] | None = None) -> dict:
     sql = _SQL_CANDIDATAS.replace("WHERE ", "WHERE (", 1) + ")" + filtro
     with SessionLocal() as s:
         rows = s.execute(text(sql), {"ids": ids or []}).mappings().all()
-        mudancas, jobs, contagem = [], [], Counter()
+        mudancas, jobs, contagem, verificar = [], [], Counter(), []
         for r in rows:
             # Baixa feita em OUTRA conta do CA não vale aqui: a virada (RN-11) limpa antes
             baixa = r["conta_azul_baixa_id"] if r["conta_azul_ambiente"] in (None, ambiente) else None
@@ -78,6 +78,8 @@ def reavaliar(ids: list[int] | None = None) -> dict:
             if d is None:
                 continue
             contagem[d.status_envio] += 1
+            if d.status_envio == "VERIFICAR_MANUAL" and len(verificar) < 5:   # amostra para o log do cron
+                verificar.append(f"{r['batch_number']}/{r['installment']}")
             mudancas.append({"id": r["id"], "s": d.status_envio, "m": d.motivo, "p": d.parcela_id})
             if d.enfileirar:
                 jobs.append({"t": TIPO_BAIXA, "k": dedup_key(ambiente, r["batch_number"], r["installment"]),
@@ -99,7 +101,9 @@ def reavaliar(ids: list[int] | None = None) -> dict:
     conciliacao_eskolare.limpar_cache()   # a tela de conciliação mostra status e baixas atualizados
     if contagem.get("VERIFICAR_MANUAL"):
         logger.warning("[baixas] %d parcela(s) para verificar no Conta Azul", contagem["VERIFICAR_MANUAL"])
-    return {"baixas_na_fila": novos, "baixas_verificar": contagem.get("VERIFICAR_MANUAL", 0)}
+    # RN-15: VERIFICAR_MANUAL nunca vira job; os exemplos (batch/parcela) só confirmam quais são no log
+    return {"baixas_na_fila": novos, "baixas_verificar": contagem.get("VERIFICAR_MANUAL", 0),
+            "baixas_verificar_exemplos": verificar}
 
 
 def reavaliar_pagamentos(payment_uids: list[str]) -> dict:
