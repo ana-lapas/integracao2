@@ -71,7 +71,8 @@ Spec em `SPEC_CONTA_AZUL.md`. Arquivos de referência na raiz: `conta_azul_v1.py
 
 ### 📋 Pendente
 
-- Cron GitHub Actions + alerta por email
+- [x] Cron da conciliação (`app/cron/conciliacao.py`, Railway `0 9,21 * * *`; ver `docs/INTEGRACAO-ESKOLARE.md`)
+- Alerta por email das falhas do cron
 - Deploy Railway
 - (Fase 2) Conciliação de `payment_match` (Sophia) com `eskolare_orders` (Eskolare)
 
@@ -103,6 +104,8 @@ backend/app/
 ├── api/v1/eskolare.py
 ├── api/v1/conta_azul.py # NOVO (endpoints do CA)
 ├── api/v1/conciliacao.py # conciliação Eskolare (leitura: services/conciliacao_eskolare.py; ações: services/conciliacao_acoes.py)
+├── api/v1/internal.py # disparo manual do cron (X-Cron-Secret)
+├── cron/conciliacao.py # cron: syncs → envio → baixas (reusa as funções da tela; registra em cron_runs)
 ├── core/security.py
 └── database.py
 ```
@@ -158,6 +161,7 @@ backend/app/
 ### Observabilidade e performance
 - **Logging**: módulos só fazem `logging.getLogger(__name__)`. Configuração única em `app/core/logging.py`. Nunca `print`.
 - **Logs com `rid`**: O front envia `X-Request-ID`, aparece nos logs do backend e no painel 🐞.
+- **Cron** (`app/cron/conciliacao.py`): só orquestra; nunca reimplementa regra nem chama HTTP do próprio backend. Kill switch `CRON_ENABLED=false`; segredo do disparo manual em `CRON_SECRET` (nunca logar).
 - **Operação longa = SSE com progresso** (`useSyncStreamMutation` + `<Progresso>`). Endpoint bloqueante só para cron/CLI.
 - **Escrita em lote**: 1 transação por página. Nunca commit por linha.
 

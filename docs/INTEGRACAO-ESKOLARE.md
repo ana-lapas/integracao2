@@ -115,3 +115,42 @@ IGNORADO > VERIFICAR > ERRO > ENVIANDO > BAIXADO > EM_ABERTO > NAO_ENVIADO.
 **Cabeçalho e painel:** o cabeçalho mostra responsável, 1º item (+N), pedido e data do pedido (títulos agregados no SQL, sem trazer o `groups` inteiro). A busca acha também por responsável e produto. [Detalhes] abre o painel com cliente, alunos e produtos (`ItensPedido`, o mesmo do detalhe do pedido), pagamento e situação no Conta Azul.
 
 **Pagamento órfão (corrigido em 2026-12-20):** um pagamento sincronizado antes do seu pedido ficava com `order_uid` nulo para sempre (o sync incremental não o buscava de novo) e o envio o recusava por "pedido ainda não sincronizado". Agora `payments.religar_orfaos` liga esses pagamentos a cada página do sync de pedidos e no fim do sync de pagamentos.
+
+## Cron da conciliação (`backend/app/cron/conciliacao.py`)
+Spec: `SPEC_CRON_CONCILIACAO.md`. Roda o pipeline inteiro sem ninguém clicar, chamando as MESMAS funções da tela:
+
+| Etapa | Função reusada | Limite |
+|---|---|---|
+| 1-4. sync customers, orders, payments, transactions | `_sync_eventos` de cada sync (o mesmo das rotas SSE) | 3, 5, 5, 10 min |
+| 5. enviar_pagamentos | `conta_azul/sync._sync_eventos` (= botão Enviar: RN-01, identidade, RN-10, RN-13) | 10 min |
+| 6. enfileirar_baixas | `fila.reenfileirar_transitorios()` + `fila.reavaliar()` | 3 min |
+| 7. drenar_outbox | `worker.processar_fila` em laço (o mesmo `processar_job`) | 10 min |
+
+- **Railway:** serviço `cron-conciliacao`, mesma imagem do backend, tipo Cron.
+  - Start command: `timeout 1800 python -m app.cron.conciliacao`
+  - Schedule (UTC): `0 9,21 * * *` = 06h e 18h em Brasília.
+- **Envs do serviço cron:** as mesmas do backend (`DATABASE_URL`, `ESKOLARE_*`, `CONTA_AZUL_*`), mais:
+  - `CRON_ENABLED` (padrão `true`): kill switch. `false` → sai com 0 sem fazer nada.
+  - `WORKER_MODE`: `continuous` pula a etapa 7, porque o serviço web já drena a fila a cada minuto (`BAIXAS_WORKER=on`, padrão). Sem a variável, o cron drena; é seguro junto com o worker web (`SKIP LOCKED`).
+  - `CRON_DEADLINE_S` (padrão 1800): só para teste.
+- **Serviço web:** `CRON_SECRET` (segredo longo e aleatório) habilita o disparo manual.
+- **Disparo manual:**
+  - `curl -X POST https://<backend>/api/v1/internal/cron/conciliacao -H "X-Cron-Secret: $CRON_SECRET"`
+  - Respostas: 202 = começou (acompanhe em `cron_runs`); 409 = já rodando ou desligado; 401 = segredo errado ou ausente.
+  - Também pela linha de comando: `python -m app.cron.conciliacao --manual`.
+- **Lote controlado:** `--desde AAAA-MM-DD [--somente-sacados]` restringe a etapa 5 aos pagamentos criados desde a data (e com parcela sacada desde ela). A elegibilidade continua sendo a do envio.
+- **Proteções:**
+  - **lock:** `pg_try_advisory_lock(hashtext('cron:conciliacao'))`. Uma 2ª execução sai com 0.
+  - **prazo global:** 30 min, checado entre páginas. Ao estourar, a execução termina PARTIAL com exit 1.
+  - **limite por etapa:** a etapa vira ERRO e a próxima roda.
+  - **órfãos:** RUNNING há mais de 35 min vira FAILED no início da próxima execução.
+  - **retenção:** 90 dias.
+- **Baixa com erro:** só volta à fila sozinha se o erro for temporário (5xx, 429, timeout, rede; `regras.erro_transitorio`). 404 e outros 4xx ficam em ERRO para a pessoa decidir na tela (ex.: Recriar entrada).
+- **Ler as execuções:** `SELECT id, status, triggered_by, started_at, duration_ms, peak_memory_mb, error_summary, steps FROM cron_runs ORDER BY id DESC LIMIT 10;`
+  - `steps` traz `{step, status, duration_ms, counts, error, peak_memory_mb}` por etapa.
+  - `status`: OK, PARTIAL (alguma etapa falhou) ou FAILED (banco fora ou falha antes do pipeline).
+- **Diferenças da spec** (o modelo real manda):
+  - `dedup_key` continua `baixa:{ambiente}:{batch}:{parcela}`, porque 1 batch é o pagamento inteiro;
+  - o envio usa a regra do botão, sem as condições extras da §6;
+  - não há lock por pagamento: o envio já tem lock global e a RN-10;
+  - `WORKER_MODE` é só do cron; `BAIXAS_WORKER` (web) não muda.

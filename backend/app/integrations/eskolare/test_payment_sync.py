@@ -77,7 +77,7 @@ def test_params_da_api_sem_full_details(mocks):
     assert "full_details" not in params
     assert params["ordering"] == "-date_updated"
     assert params["site"] == SLUG                              # slug do SELLER
-    assert params["limit"] == 100 and params["offset"] == 0
+    assert params["limit"] == 50 and params["offset"] == 0   # páginas de 50 (spec do cron, memória)
     assert mocks["client"].get.call_args_list[1].kwargs["params"]["offset"] == 1
 
 

@@ -20,13 +20,15 @@ from sqlalchemy import text
 
 from app.database import SessionLocal
 from .client import EskolareClient
-from .customer_sync import MAX_PAGES, PAGE_SIZE, RATE_LIMIT_SLEEP, _sse, mensagem_erro
+from .customer_sync import MAX_PAGES, RATE_LIMIT_SLEEP, _sse, mensagem_erro
 from .order_sync import CURSOR_MARGEM, _filtrar_pelo_cursor
 from .order_sync import _gravar_checkpoint as _gravar_checkpoint_generico
 from .order_sync import _ler_checkpoint as _ler_checkpoint_generico
 from .payments import _sem_sensiveis, religar_orfaos, upsert_payments
 from .settings import EskolareSettings
 from .utils import log_erro
+
+PAGE_SIZE = 50   # pedidos/pagamentos vêm com JSON grande (groups, payments): páginas menores, menos memória
 
 logger = logging.getLogger("eskolare.payment_sync")
 

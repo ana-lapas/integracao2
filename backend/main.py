@@ -16,6 +16,7 @@ from app.api.v1.conciliacao import router as conciliacao_router  # noqa: E402
 from app.api.v1.conta_azul import router as conta_azul_router  # noqa: E402
 from app.api.v1.eskolare import router as eskolare_router  # noqa: E402
 from app.api.v1.identidades import router as identidades_router  # noqa: E402
+from app.api.v1.internal import router as internal_router  # noqa: E402
 from app.core.security import require_auth  # noqa: E402
 
 logger = logging.getLogger("api")
@@ -39,6 +40,7 @@ app.include_router(eskolare_router)
 app.include_router(conta_azul_router)
 app.include_router(identidades_router)
 app.include_router(conciliacao_router)
+app.include_router(internal_router)
 
 _RID_OK = re.compile(r"^[A-Za-z0-9-]{1,36}$")   # aceita só ids simples (evita log injection)
 

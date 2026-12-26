@@ -113,3 +113,27 @@ def reavaliar_pagamentos(payment_uids: list[str]) -> dict:
         ids = [r[0] for r in s.execute(text("SELECT id FROM public.eskolare_batches WHERE payment_uid = ANY(CAST(:p AS uuid[]))"),
                                        {"p": payment_uids}).all()]
     return reavaliar(ids) if ids else {}
+
+
+def reenfileirar_transitorios() -> int:
+    """Baixas que falharam de vez por erro TRANSITÓRIO (5xx, 429, timeout, rede) voltam para a fila (cron, etapa 6).
+
+    404/4xx nunca voltam (regras.erro_transitorio): repetir não resolve; a parcela fica em ERRO para
+    a pessoa decidir na tela (ex.: Recriar entrada, RN-17). O worker ainda consulta o CA antes do POST.
+    """
+    ambiente = get_settings().env
+    with SessionLocal() as s:
+        falhas = s.execute(text("SELECT id, batch_id, ultimo_erro FROM public.outbox_jobs "
+                                "WHERE status = 'FAILED' AND ambiente = :a"), {"a": ambiente}).mappings().all()
+        voltam = [f for f in falhas if regras.erro_transitorio(f["ultimo_erro"])]
+        if voltam:
+            s.execute(text("UPDATE public.outbox_jobs SET status = 'PENDING', tentativas = 0, proxima_em = NOW(), "
+                           "atualizado_em = NOW() WHERE id = ANY(:ids)"), {"ids": [f["id"] for f in voltam]})
+            s.execute(text("UPDATE public.eskolare_batches SET status_envio = 'PENDENTE_ENVIO', "
+                           "mensagem_erro = 'Na fila de novo (erro temporário).', atualizado_em = NOW() "
+                           "WHERE id = ANY(:ids) AND status_envio = 'ERRO'"), {"ids": [f["batch_id"] for f in voltam]})
+        s.commit()
+    if voltam:
+        logger.info("[baixas] %d baixa(s) com erro temporário voltaram para a fila", len(voltam))
+        conciliacao_eskolare.limpar_cache()
+    return len(voltam)

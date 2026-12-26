@@ -45,7 +45,8 @@ class EskolareClient:
                 "Authorization": f"Bearer {settings.token.get_secret_value()}",
                 "Accept": "application/json",
             },
-            timeout=settings.timeout_seconds,
+            # Conexão/pool curtos: host fora do ar falha rápido; leitura pode demorar (páginas grandes)
+            timeout=httpx.Timeout(connect=5, read=settings.timeout_seconds, write=10, pool=5),
             transport=transport,
         )
 

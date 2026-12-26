@@ -4,6 +4,7 @@ Unidade = batch + parcela (RN-14): o batch da Eskolare é o PAGAMENTO inteiro, e
 transação traz o seu `installment`. Numa compra em 12x, as parcelas são sacadas em meses
 diferentes, então cada uma tem o seu status e a sua baixa.
 """
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -13,12 +14,22 @@ from typing import Literal
 PRECEDENCIA = ("reverted", "withdrawn", "completed", "available")
 STATUS_SACADO = frozenset({"WITHDRAWN", "COMPLETED"})   # RN-02: AVAILABLE ainda está na conta da Eskolare
 ZERO = Decimal("0")
+# 4xx (menos 429) é definitivo: repetir não resolve (ex.: 404 "Parcela não encontrada" = apagada no CA)
+_ERRO_DEFINITIVO = re.compile(r"HTTP 4(?!29)\d\d")
+_ERRO_TRANSITORIO = re.compile(r"HTTP (5\d\d|429)|timeout|timed out|incert|conex|connect|network|temporar", re.I)
 
 StatusEnvio = Literal["PENDENTE_ENVIO", "ENVIADO", "ERRO", "IGNORADO", "VERIFICAR_MANUAL"]
 
 
 class InconsistencyError(Exception):
     """Os dados da Eskolare e o que foi enviado ao CA não batem: não dar baixa, avisar."""
+
+
+def erro_transitorio(msg: str | None) -> bool:
+    """O erro da baixa pode sumir sozinho (5xx, 429, timeout, rede)? 4xx e erro desconhecido: não (vai à mão)."""
+    if not msg or _ERRO_DEFINITIVO.search(msg):
+        return False
+    return bool(_ERRO_TRANSITORIO.search(msg))
 
 
 def compute_batch_status(statuses: list[str]) -> str:
